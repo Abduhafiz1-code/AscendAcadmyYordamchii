@@ -166,13 +166,26 @@ const DEFAULT_DUE_HOURS: Record<TaskKind, number> = {
   bot: 24,
 };
 
+const telegramStaffCache = new Map<string, { isStaff: boolean; expiresAt: number }>();
+
+/** Telegram guruh admini botda alohida ro'yxatdan o'tmagan bo'lsa ham ustoz amallarini bajara oladi. */
+async function recognizeTelegramStaff(ctx: AppContext): Promise<void> {
+  if (!ctx.isGroup || ctx.anonymousGroupAdmin || ctx.isTeacher || ctx.isAdmin) return;
+  const key = `${ctx.chatId}:${ctx.sender.id}`;
+  const cached = telegramStaffCache.get(key);
+  let isStaff = cached && cached.expiresAt > Date.now() ? cached.isStaff : false;
+  if (!cached || cached.expiresAt <= Date.now()) {
+    const member = await ctx.tg.getChatMember(ctx.chatId, ctx.sender.id);
+    isStaff = member?.status === "creator" || member?.status === "administrator";
+    telegramStaffCache.set(key, { isStaff, expiresAt: Date.now() + 5 * 60_000 });
+  }
+  if (isStaff) ctx.isTeacher = true;
+}
+
 /** Rasm/ovoz/video/fayl bormi (matn emas). */
 function hasMedia(content: ExtractedContent | null): boolean {
   return Boolean(content?.fileId);
 }
-
-/** Ustozning oddiy suhbat xabarlari vazifa bo'lib ketmasligi uchun. */
-const MIN_TASK_TEXT = 10;
 
 export async function createTaskFromContent(
   ctx: AppContext,
@@ -187,14 +200,14 @@ export async function createTaskFromContent(
   if (!raw && !content.fileId) return;
   if (raw.startsWith("/")) return;
   // Ustoz o'quvchiga javob yozyapti yoki izoh qoldiryapti — bu yangi vazifa emas.
-  const replyTo = message.reply_to_message;
-  if (replyTo && !replyTo.forum_topic_created) return;
   // Qisqa suhbat xabarlari ("ok", "yaxshi") vazifa emas.
-  if (!content.fileId && raw.length < MIN_TASK_TEXT) return;
+  // Vazifa deb belgilangan bo'limda ustoz yuborgan har qanday matn/media topshiriq hisoblanadi.
 
   const parsedDue = extractDue(raw);
+  const taskText = parsedDue.text || (parsedDue.due ? content.fileName ?? "" : raw) ||
+    content.fileName || "Fayl topshirig'i";
   const { prompt, answerKey } = splitAnswerKey(
-    parsedDue.text || raw || content.fileName || "Fayl topshirig'i",
+    taskText,
   );
   const dueHours = options.dueHours ?? ctx.settings.default_due_hours ?? DEFAULT_DUE_HOURS[kind];
   const title = truncate(prompt || content.fileName || "Fayl topshirig'i", 60);
@@ -223,6 +236,27 @@ export async function createTaskFromContent(
     });
   } catch (error) {
     console.error("vazifa saqlanmadi", error);
+    await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.think);
+    const detail = error instanceof Error ? error.message : String(error);
+    try {
+      await ctx.tg.sendMessage(
+        ctx.chatId,
+        "⚠️ Vazifa bazaga saqlanmadi, o'quvchilar uni topshira olmaydi. Admin Supabase migrationlarini tekshirsin.",
+        { threadId: ctx.threadId, replyTo: message.message_id },
+      );
+    } catch (sendError) {
+      console.error("vazifa saqlanmagani haqida guruhga xabar berilmadi", sendError);
+    }
+    try {
+      await notifyStaff(
+        ctx,
+        `⚠️ Vazifa bazaga saqlanmadi. O'quvchilar uni topshira olmaydi.\n` +
+          `Ustoz, Supabase migrationlari qo'llanganini tekshiring.\n\n` +
+          `<code>${esc(detail.slice(0, 700))}</code>`,
+      );
+    } catch (notifyError) {
+      console.error("vazifa xatosi ustozlarga yetkazilmadi", notifyError);
+    }
     return;
   }
   if (!parsedDue.due) {
@@ -246,11 +280,13 @@ async function updateTaskFromEdit(ctx: AppContext): Promise<void> {
   if (!task) return;
   const content = extractContent(message);
   if (!content) return;
-  const { prompt, answerKey } = splitAnswerKey(content.text || content.fileName || task.prompt);
+  const parsedDue = extractDue(content.text || "");
+  const { prompt, answerKey } = splitAnswerKey(parsedDue.text || content.fileName || task.prompt);
   await ctx.db.updateTask(task.id, {
     prompt: prompt || task.prompt,
     title: truncate(prompt || task.prompt, 60),
     answer_key: answerKey ?? task.answer_key,
+    ...(parsedDue.due ? { due_at: parsedDue.due.toISOString(), status: "active" as const } : {}),
   });
 }
 
@@ -651,11 +687,8 @@ async function routeGroupMessage(
     ? "personal"
     : "class";
 
-  // --- Vazifani faqat ustoz (role = teacher) tashlaydi: oddiy xabari yangi vazifa bo'ladi. ---
-  // Admin ham o'quvchi kabi topshiradi (u vazifani faqat /vazifa buyrug'i bilan yaratadi).
-  const isAssigner = Boolean(
-    ctx.user && ctx.user.role === "teacher" && ctx.user.status === "active" && !ctx.isAdmin,
-  );
+  // Telegram guruh adminlari, bot adminlari va ustozlar vazifani oddiy xabar bilan bera oladi.
+  const isAssigner = ctx.isTeacher;
   if (isAssigner) {
     if (
       route.type === "group_root" || route.type === "unknown_topic" || route.type === "questions"
@@ -763,7 +796,8 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
   const settings = ctx.settings;
   const text = ctx.message?.text ?? "";
 
-  // Admin (ADMIN_TELEGRAM_IDS) botga /start bosmagan bo'lsa ham guruhda ustoz sifatida ishlaydi.
+  // Guruh admini ham /bolim va vazifa berish huquqiga ega; bot adminlari alohida taniladi.
+  await recognizeTelegramStaff(ctx);
   if (!ctx.user && ctx.isAdmin) await ensureUser(ctx);
 
   if (isCommand(text, "/ulash")) {
@@ -777,6 +811,8 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
     if (isCommand(text, "/start")) await reply(ctx, T.groupNotLinked);
     return;
   }
+
+  if (!ctx.user && ctx.isTeacher && !ctx.anonymousGroupAdmin) await ensureUser(ctx);
 
   // A'zolik va guruh nomi: ro'yxatlar faqat shu guruh o'quvchilarini ko'rsatadi.
   if (ctx.user) {
@@ -864,7 +900,7 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
     }
     const content = extractContent(ctx.message!);
     const prompt = commandArgs(text, "/vazifa");
-    if (!content || prompt.trim().length < MIN_TASK_TEXT) {
+    if (!content || prompt.trim().length < 3) {
       await reply(
         ctx,
         "Vazifa matnini buyruqdan keyin yozing. Masalan: /vazifa 5 ta gap yozing, muddat: 3 kun",

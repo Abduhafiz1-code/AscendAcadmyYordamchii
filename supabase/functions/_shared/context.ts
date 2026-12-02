@@ -25,6 +25,7 @@ export interface AppContext {
   user: UserRow | null;
   isGroup: boolean;
   isChannel: boolean;
+  anonymousGroupAdmin?: boolean;
   isTeacher: boolean;
   isAdmin: boolean;
   state: string | null;
@@ -38,11 +39,22 @@ export async function buildContext(
 ): Promise<AppContext | null> {
   const message = update.message ?? update.edited_message;
   const callback = update.callback_query;
-  const sender = message?.from ?? callback?.from;
-  if (!sender || sender.is_bot) return null;
-
   const chat = message?.chat ?? callback?.message?.chat;
   if (!chat) return null;
+
+  // Anonim guruh admini `from` maydonida GroupAnonymousBot ko'rinishida keladi.
+  // Faqat sender_chat aynan joriy guruh bo'lsa admin xabari deb olamiz.
+  const anonymousGroupAdmin = Boolean(
+    message?.sender_chat && message.sender_chat.id === message.chat.id,
+  );
+  const sender = anonymousGroupAdmin
+    ? {
+      id: chat.id,
+      is_bot: false,
+      first_name: message?.author_signature?.trim() || "Guruh admini",
+    }
+    : message?.from ?? callback?.from;
+  if (!sender || (sender.is_bot && !anonymousGroupAdmin)) return null;
 
   const settings = await db.getSettings();
   const user = await db.userByTg(sender.id);
@@ -51,9 +63,10 @@ export async function buildContext(
     : {};
 
   const isTeacher = Boolean(
-    user && (user.role === "admin" || user.role === "teacher") && user.status === "active",
+    anonymousGroupAdmin ||
+      (user && (user.role === "admin" || user.role === "teacher") && user.status === "active"),
   );
-  const isAdmin = Boolean(user?.role === "admin") ||
+  const isAdmin = Boolean(user?.role === "admin" && user.status === "active") ||
     (adminTgIds().includes(sender.id) && user?.admin_opt_out !== true);
 
   return {
@@ -71,6 +84,7 @@ export async function buildContext(
     user,
     isGroup: chat.type === "group" || chat.type === "supergroup",
     isChannel: chat.type === "channel",
+    anonymousGroupAdmin,
     isTeacher,
     isAdmin,
     state: (session.__state as string | undefined) ?? null,

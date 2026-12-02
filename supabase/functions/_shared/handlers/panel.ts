@@ -273,6 +273,7 @@ export async function panelSection(
         limit: settings.bot_tasks_per_day,
         minpct: settings.penalty_min_percent,
         remedial: settings.remedial_due_hours,
+        aiLimit: settings.ai_tutor_per_day,
         tz: esc(settings.tz),
       }),
       markup: settingsKeyboard(),
@@ -339,6 +340,13 @@ const SETTING_FIELDS: Record<
       return Number.isInteger(value) && value >= 1 && value <= 720 ? value : null;
     },
   },
+  aiquota: {
+    label: "AI ustoz kunlik limiti (1–1000)",
+    parse: (raw) => {
+      const value = Number(raw);
+      return Number.isInteger(value) && value >= 1 && value <= 1000 ? value : null;
+    },
+  },
 };
 
 export async function startSettingEdit(ctx: AppContext, field: string): Promise<string | null> {
@@ -370,6 +378,7 @@ export async function saveSettingValue(ctx: AppContext, raw: string): Promise<vo
     limit: "bot_tasks_per_day",
     minpct: "penalty_min_percent",
     remedial: "remedial_due_hours",
+    aiquota: "ai_tutor_per_day",
   };
   const patch: Record<string, unknown> = { [map[field]]: value };
   await ctx.db.updateSettings(patch);

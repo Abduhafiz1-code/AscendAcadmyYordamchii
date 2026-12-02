@@ -32,6 +32,9 @@ export interface TgMessage {
   message_thread_id?: number;
   is_topic_message?: boolean;
   from?: TgUser;
+  /** Telegram anonim admin yoki chat nomidan yuborilgan xabar. */
+  sender_chat?: TgChat;
+  author_signature?: string;
   chat: TgChat;
   date: number;
   text?: string;

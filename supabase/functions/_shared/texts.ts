@@ -294,6 +294,7 @@ export const T = {
     "🎯 Kunlik bot vazifasi: <b>{{limit}}</b> ta\n" +
     "📉 Jarima chegarasi: <b>{{minpct}}%</b> dan past natija\n" +
     "🧾 Qo'shimcha vazifa muddati: <b>{{remedial}} soat</b>\n" +
+    "🤖 AI ustoz kunlik limiti: <b>{{aiLimit}}</b> ta\n" +
     "🕐 Vaqt mintaqasi: {{tz}}",
   askValue: "Yangi qiymatni yuboring (/bekor — bekor qilish):",
   valueSaved: "✅ Saqlandi.",

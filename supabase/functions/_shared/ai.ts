@@ -344,6 +344,8 @@ Baho mezonlari:
 
 Qoidalar:
 - Faqat o'zbek tilida yozasan.
+- Javob rasmda yoki PDFda bo'lsa, avval ko'rinadigan yozuvni, qo'lyozmani va topshiriq talab qilgan tarjimani o'qi; shundan keyin bahola.
+- Rasm xira yoki yozuv o'qilmasa, matnni taxmin qilma va confidence ni pasaytir.
 - feedback 1–3 gap: aniq xato va kuchli tomonni ayt, umumiy gap yozma.
 - Agar topshiriq "self study" yoki "kunlik mashq" bo'lsa, done = topshiriq haqiqatan bajarilganmi.
 - Javob vazifaga aloqador bo'lmasa yoki bo'sh bo'lsa: score 0.5, done false.

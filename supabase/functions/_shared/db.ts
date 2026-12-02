@@ -893,7 +893,7 @@ function normalizeSettings(row: SettingsRow): SettingsRow {
     penalty_min_percent: Number(row.penalty_min_percent ?? 40),
     remedial_due_hours: Number(row.remedial_due_hours ?? 24),
     bot_tasks_per_day: Number(row.bot_tasks_per_day ?? 3),
-    ai_tutor_per_day: Number(row.ai_tutor_per_day ?? 20),
+    ai_tutor_per_day: Number(row.ai_tutor_per_day ?? 100),
   };
 }
 
@@ -915,7 +915,7 @@ export function defaultSettings(): SettingsRow {
     penalty_min_percent: 40,
     remedial_due_hours: 24,
     bot_tasks_per_day: 3,
-    ai_tutor_per_day: 20,
+    ai_tutor_per_day: 100,
     ai_enabled: true,
     ai_model: null,
     last_penalty_day: null,

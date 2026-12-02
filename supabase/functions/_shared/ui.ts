@@ -129,6 +129,7 @@ export function settingsKeyboard(): TgReplyMarkup {
     [{ text: "🎯 Kunlik bot vazifalari", callback_data: "s:limit" }],
     [{ text: "📉 Jarima chegarasi (%)", callback_data: "s:minpct" }],
     [{ text: "🧾 Qo'shimcha vazifa muddati (soat)", callback_data: "s:remedial" }],
+    [{ text: "🤖 AI ustoz kunlik limiti", callback_data: "s:aiquota" }],
     [{ text: "⬅️ Panel", callback_data: "p:root" }],
   ]);
 }
