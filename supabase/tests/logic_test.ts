@@ -9,7 +9,7 @@ import {
   startOfWeek,
 } from "../functions/_shared/logic/period.ts";
 import { guessTopicKind, routeThread } from "../functions/_shared/logic/routing.ts";
-import { parseDue, splitAnswerKey } from "../functions/_shared/logic/taskParse.ts";
+import { extractDue, parseDue, splitAnswerKey } from "../functions/_shared/logic/taskParse.ts";
 import { esc, fmtPoints, truncate } from "../functions/_shared/logic/format.ts";
 import { renderLeaderboard } from "../functions/_shared/logic/leaderboard.ts";
 import { parseAdminTgIds } from "../functions/_shared/env.ts";
@@ -202,6 +202,28 @@ Deno.test("muddat: kunlar va ISO sana", () => {
   assertEquals(parseDue("0", now), null);
   assertEquals(parseDue("abc", now), null);
   assertEquals(parseDue("2026-11-20")?.toISOString(), "2026-11-20T15:00:00.000Z");
+});
+
+Deno.test("muddat: soat, kun, hafta kuni va oy nomi matn ichida", () => {
+  const now = new Date("2026-11-15T10:00:00Z"); // yakshanba, 15:00 Toshkent
+  const iso = (raw: string) => extractDue(raw, now).due?.toISOString() ?? null;
+
+  assertEquals(iso("Ertaga soat 18:00 gacha yuboring"), "2026-11-16T13:00:00.000Z");
+  assertEquals(iso("ertaga soat 9 gacha"), "2026-11-16T04:00:00.000Z");
+  assertEquals(iso("20:00 ga qadar"), "2026-11-15T15:00:00.000Z");
+  assertEquals(iso("soat 20:00 gacha"), "2026-11-15T15:00:00.000Z");
+  assertEquals(iso("Juma kuni soat 18:00"), "2026-11-20T13:00:00.000Z");
+  assertEquals(iso("2 kunda"), "2026-11-17T10:00:00.000Z");
+  assertEquals(iso("kechgacha"), "2026-11-15T18:59:00.000Z");
+  assertEquals(iso("5-dekabrgacha"), "2026-12-05T18:59:00.000Z");
+  assertEquals(iso("5.12.2026"), "2026-12-05T18:59:00.000Z");
+
+  // Matndagi kun/vaqt muddat emas.
+  assertEquals(iso("Bugungi vazifa: 10 ta gap yozing"), null);
+  assertEquals(iso("kuniga 5 ta gap yozing"), null);
+
+  // Muddat matndan olib tashlanadi, qolgan topshiriq saqlanadi.
+  assertEquals(extractDue("Javobni soat 20:00 gacha yuboring", now).text, "Javobni yuboring");
 });
 
 Deno.test("matn formatlash va HTML escape", () => {

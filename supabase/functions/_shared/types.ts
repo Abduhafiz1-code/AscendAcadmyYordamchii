@@ -149,6 +149,8 @@ export interface SettingsRow {
   remedial_due_hours: number;
   bot_tasks_per_day: number;
   ai_tutor_per_day: number;
+  /** AI bahosiga avtomatik ishonish uchun minimal ishonch (0–1). */
+  ai_min_confidence: number;
   ai_enabled: boolean;
   ai_model: string | null;
   last_penalty_day: string | null;

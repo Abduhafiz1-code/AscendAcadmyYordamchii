@@ -88,6 +88,7 @@ export const T = {
   helpStudent: "📖 <b>Yordam</b>\n\n" +
     "📌 Ustoz bergan vazifaning bo'limiga (Writing, Speaking, ...) javobingizni tashlang — " +
     "ovozli xabar, matn, rasm, video yoki fayl bo'lishi mumkin. Bot reaksiya qo'yadi.\n\n" +
+    "📌 /vazifalarim — faol vazifalar va ularning muddatlari\n" +
     "📊 /natijam — ballaringiz va oxirgi topshiriqlar\n" +
     "🏆 /reyting — leaderboard (hafta / oy / umumiy)\n" +
     "🎯 /vazifa — botdan qo'shimcha mashq\n" +
@@ -97,21 +98,43 @@ export const T = {
     "🆔 /id — Telegram ID ingiz",
 
   helpStaff: "🛠 <b>Ustoz buyruqlari</b>\n\n" +
-    "<b>Guruhda:</b>\n" +
+    "<b>Guruhda — tez buyruqlar:</b>\n" +
+    "/vazifalar — faol vazifalar ro'yxati (yopish tugmalari bilan)\n" +
+    "/navbat — tekshirish kutayotgan javoblar (baholash tugmalari bilan)\n" +
+    "/stat — guruh statistikasi\n" +
+    "/bolimlar — bo'limlar holati: nomi, turi, yo'nalishi, oxirgi vazifasi\n" +
+    "/profil — o'quvchi profili (xabariga reply yoki /profil Ism)\n\n" +
+    "<b>Guruhda — boshqaruv:</b>\n" +
     "/ulash — guruhni botga ulash (bo'limlar o'zgarmaydi)\n" +
     "/bolim — joriy bo'lim turini belgilash (vazifa / savollar / reyting / e'tiborsiz)\n" +
     "/yonalish speaking — bo'limga yo'nalish nomini berish\n" +
     "/bahola 8 — topshiriqqa reply qilib baho qo'yish\n" +
     "/muddat 3 — vazifaga reply qilib muddat (kun)\n" +
     "/yopish · /ochirish — vazifani yopish / o'chirish\n" +
-    "/reyting — leaderboard\n\n" +
+    "/oquvchilar · /reyting — reyting\n\n" +
     "<b>Shaxsiy chatda:</b>\n" +
     "/panel — statistika, navbat, bo'limlar, fikrlar\n" +
-    "/bolimlar — guruh bo'limlari ro'yxati\n" +
-    "/ustoz_taklif — ustoz uchun bir martalik havola\n" +
-    "/elon matn — barcha o'quvchilarga xabar\n\n" +
+    "/bolimlar — guruh bo'limlari ro'yxati\n\n" +
     "Vazifa berish: kerakli <b>yo'nalish bo'limiga</b> oddiy xabar yozing (matn, rasm, ovoz, fayl) — " +
-    "bot uni kunlik vazifa deb qabul qiladi va 👌 reaksiya qo'yadi. Javob yozish shart emas.",
+    "bot uni kunlik vazifa deb qabul qiladi va 👌 reaksiya qo'yadi. Javob yozish shart emas.\n" +
+    "Bo'lim turi hali belgilanmagan bo'lsa ham xabar <b>vazifa</b> sifatida saqlanadi.",
+
+  helpAdmin: "🛡 <b>Admin buyruqlari</b>\n\n" +
+    "<b>Guruhda:</b>\n" +
+    "/ball 5 — o'quvchiga ball qo'shish yoki ayirish\n" +
+    "   · xabariga reply qilib: /ball 5\n" +
+    "   · nik bilan: /ball @ali 5 yoki /ball @ali -2\n" +
+    "/vazifalar · /navbat · /stat · /bolimlar · /profil — tez boshqaruv\n" +
+    "/bahola 8 · /muddat 3 kun · /yopish · /ochirish\n" +
+    "/bolim · /yonalish · /oquvchilar · /reyting\n\n" +
+    "<b>Shaxsiy chatda:</b>\n" +
+    "/panel — to'liq boshqaruv paneli\n" +
+    "/ustoz @nik — ustoz qo'shish\n" +
+    "/ustoz_taklif — ustoz uchun bir martalik havola\n" +
+    "/admin_qosh @nik — yangi admin qo'shish\n" +
+    "/adminlikdan_chiqish — adminlikdan chiqish\n" +
+    "/elon matn — barcha o'quvchilarga xabar\n\n" +
+    "Ustoz buyruqlarining hammasi admin uchun ham ishlaydi.",
 
   taskPostedClass: "✅ <b>Vazifa qabul qilindi</b> · #{{id}}\n" +
     "🎯 Baholash: 0.5–10 ball\n" +
@@ -182,6 +205,41 @@ export const T = {
   badGrade: "Baho 0.5–10 oralig'ida bo'lishi kerak. Qayta yuboring.",
   gradeSaved: "✅ Baho saqlandi: {{score}}/10",
   gradeNoSubmission: "Topshiriq topilmadi.",
+
+  roleHeader: "👤 <b>Rolingiz:</b> {{role}}",
+  onlyStudent: "Bu buyruq faqat faol o'quvchilar uchun.",
+  tasksChatTitle: "📚 <b>Faol vazifalar</b> ({{count}})",
+  tasksChatEmpty: "Hozircha faol vazifa yo'q. Ustoz vazifa tashlaganda shu yerda ko'rinadi.",
+  queueTitle: "⏳ <b>Tekshirish navbati</b> ({{count}})",
+  queueEmpty: "✅ Tekshirish navbati bo'sh — hamma javob baholangan.",
+  statTitle: "📈 <b>Guruh statistikasi</b>\n\n" +
+    "📚 Faol vazifalar: <b>{{tasks}}</b>\n" +
+    "🏆 So'nggi 24 soatda topshirilgan: <b>{{today}}</b>\n" +
+    "⏳ Tekshirish kutayotgan: <b>{{queue}}</b>\n" +
+    "👥 Guruh a'zolari: <b>{{members}}</b>",
+  profileTitle: "👤 <b>{{name}}</b>{{role}}\n\n" +
+    "🏅 Jami ball: <b>{{points}}</b>\n" +
+    "🎯 O'rin: <b>{{place}}</b>\n" +
+    "📌 Faol vazifalar: <b>{{tasks}}</b>\n" +
+    "✅ Topshirilgan: <b>{{done}}</b> · 🕓 Kutayotgan: <b>{{pending}}</b> · ⌛ O'tkazib yuborilgan: <b>{{missed}}</b>\n" +
+    "🆔 Telegram ID: <code>{{id}}</code>",
+  pointsNeedUser: "Kimga ball yozishni tanlang: o'quvchi xabariga <b>reply</b> qilib /ball 5 yuboring " +
+    "yoki /ball @nik 5.",
+  pointsBad: "Ball noto'g'ri. −100 dan +100 gacha son yuboring (0 emas). " +
+    "Masalan: /ball 5 yoki /ball @nik -2",
+  pointsAdjusted: "✅ <b>{{name}}</b> uchun ball o'zgardi: <b>{{points}}</b>",
+  topicNewAutoTask: "🧩 <b>«{{name}}»</b> bo'limi turi belgilanmagan edi — ustoz yuborgan xabar " +
+    "<b>vazifa</b> sifatida qabul qilindi va bo'lim <b>vazifa bo'limi</b> deb belgilandi.\n\n" +
+    "Endi o'quvchi javoblari shu bo'limda qabul qilinadi. Turini o'zgartirish:",
+
+  taskConfirmed: "✅ <b>Vazifa #{{id}} qabul qilindi</b>\n\n📝 {{prompt}}\n⏰ Muddat: <b>{{due}}</b>\n\n" +
+    "✏️ Muddatni o'zgartirish uchun vazifa xabariga reply qilib <code>/muddat 3 kun</code> yuboring.",
+  taskConfirmedNoDue: "⏰ <b>Vazifa #{{id}} qabul qilindi</b>, lekin matndan muddat topilmadi.\n\n" +
+    "📝 {{prompt}}\n\nUstoz, vazifa xabariga reply qilib <code>/muddat 3 kun</code> " +
+    "(yoki <code>/muddat 6 soat</code>) yuboring.\n" +
+    "Hozircha standart muddat: <b>{{hours}} soat</b>. Muddat o'tsa javoblar qabul qilinmaydi.",
+  topicsHealthTitle: "🧩 <b>Bo'limlar holati</b> ({{count}})",
+  topicsHealthEmpty: "Hali bo'lim ko'rilmagan. Bot bo'limlarni ulardagi birinchi xabardan taniydi.",
 
   dueSet: "⏰ Muddat belgilandi: {{date}}",
   dueBad: "Muddat noto'g'ri. Masalan: /muddat 3 kun, /muddat 6 soat yoki /muddat 2026-11-20",
@@ -295,9 +353,12 @@ export const T = {
     "📉 Jarima chegarasi: <b>{{minpct}}%</b> dan past natija\n" +
     "🧾 Qo'shimcha vazifa muddati: <b>{{remedial}} soat</b>\n" +
     "🤖 AI ustoz kunlik limiti: <b>{{aiLimit}}</b> ta\n" +
+    "🤖 AI holati: <b>{{aiState}}</b>\n" +
+    "🎚 AI ishonch chegarasi: <b>{{aiConf}}%</b> (past bo'lsa ustoz tekshiradi)\n" +
     "🕐 Vaqt mintaqasi: {{tz}}",
   askValue: "Yangi qiymatni yuboring (/bekor — bekor qilish):",
   valueSaved: "✅ Saqlandi.",
+  valueSavedDetail: "✅ <b>{{label}}</b> saqlandi: <b>{{from}}</b> → <b>{{to}}</b>",
   valueBad: "❌ Qiymat noto'g'ri. Qayta yuboring.",
 
   // --- hisobotlar ---
@@ -339,6 +400,9 @@ export const T = {
   dmAnswerKey: "🔑 <b>To'g'ri javob / namuna</b>\n{{key}}",
   dmFileTooLarge:
     "📦 Fayl juda katta (14 MB dan oshmasligi kerak). Qisqaroq ovoz yoki kichikroq fayl yuboring.",
+  dmHeicAsk:
+    "🖼 Rasm formati (HEIC) AI uchun mos emas. Iltimos, rasmni JPG yoki PNG qilib qayta yuboring. " +
+    "Javobingiz ustozga ham yuborildi — u qo'lda tekshiradi.",
   dmAttemptsExhausted:
     "Bu vazifa uchun urinishlar tugadi. Javobingiz ustozga qo'lda tekshirishga yuborildi.",
   feedbackAsk:

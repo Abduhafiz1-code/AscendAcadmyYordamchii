@@ -130,6 +130,8 @@ export function settingsKeyboard(): TgReplyMarkup {
     [{ text: "📉 Jarima chegarasi (%)", callback_data: "s:minpct" }],
     [{ text: "🧾 Qo'shimcha vazifa muddati (soat)", callback_data: "s:remedial" }],
     [{ text: "🤖 AI ustoz kunlik limiti", callback_data: "s:aiquota" }],
+    [{ text: "🤖 AI yoqish / o'chirish", callback_data: "s:ai_toggle" }],
+    [{ text: "🎚 AI ishonch chegarasi (%)", callback_data: "s:aiconf" }],
     [{ text: "⬅️ Panel", callback_data: "p:root" }],
   ]);
 }

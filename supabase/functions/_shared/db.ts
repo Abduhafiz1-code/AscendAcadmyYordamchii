@@ -650,6 +650,15 @@ export class Db {
     ) as TaskRow[];
   }
 
+  /** Joriy guruhdagi faol vazifalar (guruh buyruqlari uchun). */
+  async activeTasksInChat(chatId: number, limit = 10): Promise<TaskRow[]> {
+    return unwrapMany(
+      await this.client.from("tasks").select("*").eq("status", "active").eq("chat_id", chatId)
+        .order("created_at", { ascending: false }).limit(limit),
+      "active tasks in chat",
+    ) as TaskRow[];
+  }
+
   async activeTaskCount(): Promise<number> {
     const { count, error } = await this.client.from("tasks")
       .select("id", { count: "exact", head: true }).eq("status", "active");
@@ -723,6 +732,15 @@ export class Db {
     return (count ?? 0) > 0;
   }
 
+  /** O'quvchi shu vazifaga javob yuborganmi (eslatmani takrorlamaslik uchun). */
+  async hasSubmitted(taskId: number, userId: number): Promise<boolean> {
+    const { count, error } = await this.client.from("submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("task_id", taskId).eq("user_id", userId).neq("status", "missed");
+    if (error) throw new Error(`submitted check: ${error.message}`);
+    return (count ?? 0) > 0;
+  }
+
   async attemptsFor(taskId: number, userId: number): Promise<number> {
     const { count, error } = await this.client.from("submissions")
       .select("id", { count: "exact", head: true })
@@ -736,6 +754,16 @@ export class Db {
       await this.client.from("submissions").select("*").in("status", ["manual", "pending"])
         .order("created_at", { ascending: true }).limit(limit),
       "manual queue",
+    ) as SubmissionRow[];
+  }
+
+  /** Shu guruhda ustoz tekshirishini kutayotgan javoblar. */
+  async manualQueueInChat(chatId: number, limit = 6): Promise<SubmissionRow[]> {
+    return unwrapMany(
+      await this.client.from("submissions").select("*").eq("chat_id", chatId)
+        .in("status", ["manual", "pending"])
+        .order("created_at", { ascending: true }).limit(limit),
+      "manual queue in chat",
     ) as SubmissionRow[];
   }
 
@@ -753,6 +781,29 @@ export class Db {
         .gte("created_at", from.toISOString()).lt("created_at", to.toISOString()),
       "day submissions",
     ) as { user_id: number; task_id: number }[];
+  }
+
+  /** Guruh bo'yicha qisqa statistika: faol vazifalar, bugungi topshiriqlar, navbat. */
+  async chatStats(
+    chatId: number,
+    since: Date,
+  ): Promise<{ activeTasks: number; todaySubmissions: number; queue: number }> {
+    const [tasks, today, queue] = await Promise.all([
+      this.client.from("tasks").select("id", { count: "exact", head: true })
+        .eq("status", "active").eq("chat_id", chatId),
+      this.client.from("submissions").select("id", { count: "exact", head: true })
+        .eq("chat_id", chatId).gte("created_at", since.toISOString()),
+      this.client.from("submissions").select("id", { count: "exact", head: true })
+        .eq("chat_id", chatId).in("status", ["manual", "pending"]),
+    ]);
+    for (const result of [tasks, today, queue]) {
+      if (result.error) throw new Error(`chat stats: ${result.error.message}`);
+    }
+    return {
+      activeTasks: tasks.count ?? 0,
+      todaySubmissions: today.count ?? 0,
+      queue: queue.count ?? 0,
+    };
   }
 
   // -------------------------------------------------------------------- points
@@ -850,12 +901,55 @@ export class Db {
   }
 
   // ------------------------------------------------------------------- updates
-  /** Telegram qayta yuborgan update'ni bir marta ishlatish uchun. */
+  /**
+   * Telegram qayta yuborgan update'ni bir marta ishlatish uchun.
+   * Ikki bosqich: `processing` → (muvaffaqiyat) `done`. Xato bo'lsa yozuv o'chiriladi va
+   * Telegram qayta yuborganda update qayta ishlanadi (javob yo'qolmaydi).
+   * 3 daqiqadan oshgan `processing` eskirgan hisoblanadi va qayta olinadi.
+   */
   async claimUpdate(updateId: number): Promise<boolean> {
-    const { error } = await this.client.from("processed_updates").insert({ update_id: updateId });
+    const staleMs = 3 * 60_000;
+    const now = new Date();
+    const { error } = await this.client.from("processed_updates").insert({
+      update_id: updateId,
+      status: "processing",
+      claimed_at: now.toISOString(),
+    });
     if (!error) return true;
-    if (error.code === "23505") return false;
-    throw new Error(`claim update: ${error.message}`);
+    if (error.code !== "23505") throw new Error(`claim update: ${error.message}`);
+
+    // Yozuv bor: bajarilgan bo'lsa — haqiqiy dublikat.
+    const existing = unwrapOne(
+      await this.client.from("processed_updates")
+        .select("status, claimed_at, created_at").eq("update_id", updateId)
+        .maybeSingle<{ status: string | null; claimed_at: string | null; created_at: string | null }>(),
+      "processed_update",
+    );
+    if (!existing) return true; // o'chirilgan (xato) — qayta ishlaymiz
+    if (existing.status === "done") return false;
+
+    const claimedAt = new Date(existing.claimed_at ?? existing.created_at ?? 0).getTime();
+    if (Number.isFinite(claimedAt) && Date.now() - claimedAt < staleMs) return false;
+
+    const { data, error: updateError } = await this.client.from("processed_updates")
+      .update({ status: "processing", claimed_at: now.toISOString() })
+      .eq("update_id", updateId).eq("status", "processing").select("update_id");
+    if (updateError) throw new Error(`claim update retry: ${updateError.message}`);
+    return (data?.length ?? 0) > 0;
+  }
+
+  /** Update muvaffaqiyatli bajarildi — endi takrorlansa dublikat hisoblanadi. */
+  async finishUpdate(updateId: number): Promise<void> {
+    const { error } = await this.client.from("processed_updates")
+      .update({ status: "done" }).eq("update_id", updateId);
+    if (error) throw new Error(`finish update: ${error.message}`);
+  }
+
+  /** Xato bo'ldi — belgini olib tashlaymiz, Telegram qayta yuborsa qayta ishlanadi. */
+  async releaseUpdate(updateId: number): Promise<void> {
+    const { error } = await this.client.from("processed_updates")
+      .delete().eq("update_id", updateId);
+    if (error) console.error("release update xatosi", updateId, error.message);
   }
 
   async cleanup(olderThan: Date): Promise<void> {
@@ -894,6 +988,7 @@ function normalizeSettings(row: SettingsRow): SettingsRow {
     remedial_due_hours: Number(row.remedial_due_hours ?? 24),
     bot_tasks_per_day: Number(row.bot_tasks_per_day ?? 3),
     ai_tutor_per_day: Number(row.ai_tutor_per_day ?? 100),
+    ai_min_confidence: Number(row.ai_min_confidence ?? 0.55),
   };
 }
 
@@ -916,6 +1011,7 @@ export function defaultSettings(): SettingsRow {
     remedial_due_hours: 24,
     bot_tasks_per_day: 3,
     ai_tutor_per_day: 100,
+    ai_min_confidence: 0.55,
     ai_enabled: true,
     ai_model: null,
     last_penalty_day: null,

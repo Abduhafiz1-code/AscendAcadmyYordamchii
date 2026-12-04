@@ -4,6 +4,7 @@
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import type { AppContext } from "../functions/_shared/context.ts";
 import { handleGroup } from "../functions/_shared/handlers/group.ts";
+import { handlePrivate } from "../functions/_shared/handlers/private.ts";
 import { handleRegistration, startRegistration } from "../functions/_shared/handlers/onboarding.ts";
 import { BTN } from "../functions/_shared/texts.ts";
 import { defaultSettings } from "../functions/_shared/db.ts";
@@ -70,6 +71,16 @@ class FakeDb {
   topicsOfChat(chatId: number) {
     return Promise.resolve(this.topics.filter((t) => t.chat_id === chatId));
   }
+  topicByThread(chatId: number, threadId: number) {
+    return Promise.resolve(
+      this.topics.find((t) => t.chat_id === chatId && t.thread_id === threadId) ?? null,
+    );
+  }
+  invites: Record<string, unknown>[] = [];
+  createInvite(input: Record<string, unknown>) {
+    this.invites.push(input);
+    return Promise.resolve();
+  }
   hasMissedSubmission() {
     return Promise.resolve(false);
   }
@@ -99,6 +110,40 @@ class FakeDb {
         t.status === "active" && (t.assigned_user_id === null || t.assigned_user_id === user.id)
       ),
     );
+  }
+  activeTasksInChat(chatId: number, limit = 10) {
+    return Promise.resolve(
+      this.tasks.filter((t) => t.status === "active" && t.chat_id === chatId).slice(0, limit),
+    );
+  }
+  manualQueueInChat(chatId: number, limit = 6) {
+    return Promise.resolve(
+      this.subs.filter((s) =>
+        s.chat_id === chatId && (s.status === "manual" || s.status === "pending")
+      ).slice(0, limit),
+    );
+  }
+  chatStats(chatId: number, since: Date) {
+    return Promise.resolve({
+      activeTasks: this.tasks.filter((t) => t.status === "active" && t.chat_id === chatId).length,
+      todaySubmissions: this.subs.filter((s) =>
+        s.chat_id === chatId && String(s.created_at ?? "") >= since.toISOString()
+      ).length,
+      queue: this.subs.filter((s) =>
+        s.chat_id === chatId && (s.status === "manual" || s.status === "pending")
+      ).length,
+    });
+  }
+  findStudent(query: string) {
+    const needle = query.trim().toLowerCase();
+    return Promise.resolve(
+      this.users.find((u) =>
+        u.role === "student" && (u.full_name ?? "").toLowerCase().includes(needle)
+      ) ?? null,
+    );
+  }
+  leaderboard() {
+    return Promise.resolve([]);
   }
   hasAdmin() {
     return Promise.resolve(this.users.some((u) => u.role === "admin"));
@@ -764,6 +809,103 @@ Deno.test("bo'limda vazifa yo'q bo'lsa: 🤷 reaksiya va qisqa tushuntirish", as
   assertStringIncludes(groupMessages[0].text, "faol vazifa yo'q");
 });
 
+Deno.test("e'tiborsiz bo'lib qolgan bo'limda ustoz vazifasi yo'qolmaydi, o'quvchi javobi baholanadi", async () => {
+  stubAi(8);
+  try {
+    const { db, tg, ctxFor } = setup();
+    // «Darslar» nomi bo'yicha bot bo'limni e'tiborsiz deb belgilaydi — ustoz vazifasi baribir saqlanishi kerak.
+    await handleGroup(ctxFor(TEACHER, {
+      text: "Uyga vazifa: 10 ta gap yozing\nMuddat: 3 kun",
+      reply_to_message: topicStart("Darslar"),
+    }, 9));
+    const topic = db.topics.find((t) => t.thread_id === 9)!;
+    assertEquals(topic.type, "ignore");
+    assertEquals(db.tasks.length, 1, "ustoz vazifasi bazaga yozilishi kerak");
+    assertEquals(db.tasks[0].thread_id, 9);
+    assertEquals(tg.reactions.at(-1)?.emoji, "👌");
+
+    // O'quvchi shu bo'limda javob yozadi — faol vazifa javobi sifatida baholanadi.
+    await handleGroup(
+      ctxFor({ id: 630, first_name: "Omina" }, { text: "I go to school every day." }, 9),
+    );
+    assertEquals(db.subs.length, 1);
+    assertEquals(db.points[0].points, 8);
+  } finally {
+    restoreAi();
+  }
+});
+
+Deno.test("o'quvchi /vazifalarim bilan faol vazifalarini guruhda ko'radi", async () => {
+  const { tg, ctxFor } = setup();
+  await handleGroup(ctxFor(TEACHER, {
+    text: "Writing: 8 ta gap yozing",
+    reply_to_message: topicStart("Writing"),
+  }, 5));
+  tg.sent.length = 0;
+  await handleGroup(ctxFor({ id: 640, first_name: "Kamola" }, { text: "/vazifalarim" }, 5));
+  const message = tg.inGroup().at(-1);
+  assertStringIncludes(message?.text ?? "", "Vazifalarim");
+  assertStringIncludes(message?.text ?? "", "8 ta gap");
+});
+
+Deno.test("/navbat ustozga tekshirish navbatini tugmalar bilan ko'rsatadi", async () => {
+  const { db, tg, ctxFor } = setup();
+  await handleGroup(
+    ctxFor(TEACHER, { text: "Writing: 5 ta gap", reply_to_message: topicStart("Writing") }, 5),
+  );
+  const student = await db.createUser({ tg_id: 650, full_name: "Jasur", role: "student" });
+  db.subs.push({
+    id: 999,
+    task_id: db.tasks[0].id,
+    user_id: student.id,
+    chat_id: GROUP,
+    status: "manual",
+    created_at: new Date().toISOString(),
+  });
+  tg.sent.length = 0;
+  await handleGroup(ctxFor(TEACHER, { text: "/navbat" }, 5));
+  const message = tg.inGroup().at(-1);
+  assertStringIncludes(message?.text ?? "", "Tekshirish navbati");
+  assertStringIncludes(message?.text ?? "", "Jasur");
+  assertStringIncludes(JSON.stringify(message?.markup), "g:999:ask");
+});
+
+Deno.test("/stat guruh statistikasini ko'rsatadi", async () => {
+  const { tg, ctxFor } = setup();
+  await handleGroup(
+    ctxFor(TEACHER, { text: "Writing: 5 ta gap", reply_to_message: topicStart("Writing") }, 5),
+  );
+  tg.sent.length = 0;
+  await handleGroup(ctxFor(TEACHER, { text: "/stat" }, 5));
+  const text = tg.inGroup().at(-1)?.text ?? "";
+  assertStringIncludes(text, "Guruh statistikasi");
+  assertStringIncludes(text, "Faol vazifalar: <b>1</b>");
+});
+
+Deno.test("/profil o'quvchi ma'lumotini ko'rsatadi", async () => {
+  const { db, tg, ctxFor } = setup();
+  await db.createUser({ tg_id: 670, full_name: "Sevinch", role: "student" });
+  await handleGroup(ctxFor(TEACHER, { text: "/profil Sevinch" }, 5));
+  assertStringIncludes(tg.inGroup().at(-1)?.text ?? "", "Sevinch");
+});
+
+Deno.test("/ball faqat admin uchun: o'quvchiga ball qo'shadi", async () => {
+  const { db, tg, ctxFor } = setup();
+  await db.createUser({ tg_id: 660, full_name: "Malika", username: "malika", role: "student" });
+
+  // Ustoz ball yozolmaydi.
+  await handleGroup(ctxFor(TEACHER, { text: "/ball @malika 5" }, 5));
+  assertStringIncludes(tg.inGroup().at(-1)?.text ?? "", "faqat admin");
+  assertEquals(db.points.length, 0);
+
+  // Admin yozadi.
+  const adminCtx = ctxFor(TEACHER, { text: "/ball @malika 5" }, 5);
+  adminCtx.isAdmin = true;
+  await handleGroup(adminCtx);
+  assertEquals(db.points.length, 1);
+  assertEquals(db.points[0].points, 5);
+});
+
 Deno.test("shaxsiy /start: ism → telefon (ixtiyoriy) → rasmli qoidalar, bir marta", async () => {
   const { db, tg, settings } = setup();
   await db.createUser({ tg_id: 1, role: "admin", full_name: "Admin" }); // admin bor, shuning uchun Aziza o'quvchi bo'ladi
@@ -813,4 +955,125 @@ Deno.test("shaxsiy /start: ism → telefon (ixtiyoriy) → rasmli qoidalar, bir 
   tg.photos.length = 0;
   await startRegistration(privateCtx("/start", null));
   assertEquals(tg.photos.length, 0);
+});
+
+Deno.test("nomi noma'lum bo'lim ustoz vazifasini olgach vazifa bo'limi bo'ladi, o'quvchi javobi qabul qilinadi", async () => {
+  stubAi(9);
+  try {
+    const { db, tg, ctxFor } = setup();
+    // Bo'lim nomi kelmagan (bot qo'shilishidan oldin ochilgan) — thread 77.
+    await handleGroup(ctxFor(TEACHER, { text: "Uyga vazifa: 10 ta gap yozing" }, 77));
+
+    const topic = db.topics.find((t) => t.thread_id === 77)!;
+    assertEquals(topic.type, "task", "bo'lim vazifa bo'limi deb belgilanishi kerak");
+    assertEquals(db.tasks.length, 1);
+    assertEquals(tg.reactions.at(-1)?.emoji, "👌");
+    assertStringIncludes(
+      tg.dms(TEACHER_TG).at(-1)?.text ?? "",
+      "vazifa bo'limi</b> deb belgilandi",
+    );
+
+    await handleGroup(ctxFor({ id: 631, first_name: "Omina" }, { text: "I go to school." }, 77));
+    assertEquals(db.subs.length, 1, "o'quvchi javobi qabul qilinishi kerak");
+    assertEquals(db.points[0]?.points, 9);
+  } finally {
+    restoreAi();
+  }
+});
+
+Deno.test("forumning General bo'limida vazifa ham, javob ham qabul qilinmaydi", async () => {
+  stubAi(8);
+  try {
+    const { db, tg, ctxFor } = setup();
+    // General: message_thread_id yo'q, guruh forum.
+    await handleGroup(ctxFor(TEACHER, { text: "Bugungi vazifa: 10 ta gap yozing" }, null));
+    assertEquals(db.tasks.length, 0, "General dagi ustoz xabari vazifa bo'lmasin");
+    assertEquals(tg.reactions.length, 0);
+
+    // Boshqa bo'limda faol vazifa bo'lsa ham General dagi rasm javob sifatida olinmaydi.
+    await handleGroup(ctxFor(TEACHER, {
+      text: "Writing: 5 ta gap yozing",
+      reply_to_message: topicStart("Writing"),
+    }, 5));
+    tg.reactions.length = 0;
+    await handleGroup(ctxFor(
+      { id: 632, first_name: "Nodira" },
+      { photo: [{ file_id: "p", file_unique_id: "pu" }] },
+      null,
+    ));
+    assertEquals(db.subs.length, 0);
+    assertEquals(tg.reactions.length, 0);
+  } finally {
+    restoreAi();
+  }
+});
+
+Deno.test("boshqa bo'limdagi vazifa tasodifiy tanlanmaydi (reply kerak)", async () => {
+  const { db, ctxFor } = setup();
+  await handleGroup(ctxFor(TEACHER, {
+    text: "Writing: 5 ta gap yozing",
+    reply_to_message: topicStart("Writing"),
+  }, 5));
+  // Speaking bo'limida faol vazifa yo'q — javob Writing vazifasiga ketmasin.
+  await handleGroup(ctxFor(
+    { id: 633, first_name: "Sardor" },
+    { voice: { file_id: "v", file_unique_id: "vu" } },
+    8,
+  ));
+  assertEquals(db.subs.length, 0);
+});
+
+Deno.test("bo'limsiz oddiy guruhda vazifa va javob ishlaydi", async () => {
+  stubAi(7);
+  try {
+    const { db, ctxFor } = setup();
+    const plainChat = { id: GROUP, type: "group" as const, title: "Victory club" };
+    await handleGroup(ctxFor(TEACHER, {
+      text: "Bugungi vazifa: 8 ta gap yozing",
+      chat: plainChat,
+    }, null));
+    assertEquals(db.tasks.length, 1);
+    const task = db.tasks[0];
+    assertEquals(task.thread_id, null);
+
+    await handleGroup(ctxFor(
+      { id: 634, first_name: "Kamola" },
+      { text: "I like reading books.", chat: plainChat },
+      null,
+    ));
+    assertEquals(db.subs.length, 1);
+    assertEquals(db.points[0]?.points, 7);
+  } finally {
+    restoreAi();
+  }
+});
+
+Deno.test("/bolimlar bo'limlar sog'lig'ini ko'rsatadi", async () => {
+  const { tg, ctxFor } = setup();
+  await handleGroup(ctxFor(TEACHER, {
+    text: "Writing: 5 ta gap yozing",
+    reply_to_message: topicStart("✍️ Writing"),
+  }, 5));
+  tg.sent.length = 0;
+  await handleGroup(ctxFor(TEACHER, { text: "/bolimlar" }, 5));
+  const text = tg.inGroup().at(-1)?.text ?? "";
+  assertStringIncludes(text, "Bo'limlar holati");
+  assertStringIncludes(text, "Writing");
+  assertStringIncludes(text, "vazifa");
+  assertStringIncludes(text, "Oxirgi vazifa");
+});
+
+Deno.test("/ustoz_taklif bir martalik ustoz havolasini yaratadi", async () => {
+  const { db, tg, ctxFor } = setup();
+  const ctx = ctxFor(TEACHER, { text: "/ustoz_taklif" }, 5);
+  ctx.isAdmin = true;
+  // Shaxsiy chatdagi buyruq.
+  ctx.isGroup = false;
+  ctx.chatId = TEACHER_TG;
+  await handlePrivate(ctx);
+
+  assertEquals(db.invites.length, 1);
+  assertEquals(db.invites[0].role, "teacher");
+  const reply = tg.dms(TEACHER_TG).at(-1)?.text ?? "";
+  assertStringIncludes(reply, "t.me/ascend_test_bot?start=t_");
 });

@@ -66,12 +66,18 @@ async function notifyStudent(
 async function tick(settings: SettingsRow): Promise<Record<string, number>> {
   const database = db();
   const now = new Date();
-  const soon = new Date(now.getTime() + 24 * 3_600_000);
+  // Eslatma muddat tugashiga 3 soat qolganda yuboriladi (har vazifaga bir marta).
+  const soon = new Date(now.getTime() + 3 * 3_600_000);
 
   const upcoming = await database.tasksDueBetween(now, soon);
   let reminded = 0;
   for (const task of upcoming) {
     const student = task.assigned_user_id ? await database.userById(task.assigned_user_id) : null;
+    // Allaqachon topshirgan o'quvchiga eslatma yubormaymiz.
+    if (student && student.id && await database.hasSubmitted(task.id, student.id)) {
+      await database.updateTask(task.id, { reminded_at: now.toISOString() });
+      continue;
+    }
     const hours = Math.max(1, Math.round((new Date(task.due_at ?? now).getTime() - now.getTime()) / 3_600_000));
     const text = fill(T.dueReminder, {
       title: esc(truncate(task.title ?? task.prompt, 50)),

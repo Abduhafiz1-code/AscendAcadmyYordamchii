@@ -1,8 +1,16 @@
-import { type GradeResult, gradeSubmission, transcribeAudio } from "../ai.ts";
+import { AiError, type GradeResult, gradeSubmission, transcribeAudio } from "../ai.ts";
 import { aiConfig } from "../env.ts";
 import { type AppContext, notifyStaff } from "../context.ts";
 import { decideGrade } from "../logic/decide.ts";
+import { docxToText } from "../logic/docx.ts";
 import { esc, fmtPoints, truncate } from "../logic/format.ts";
+import {
+  canSendInline,
+  isDocxFile,
+  isHeicImage,
+  isPlainTextMime,
+  resolveMime,
+} from "../logic/mime.ts";
 import { clampScore, pointsKindForTask } from "../logic/points.ts";
 import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
 import {
@@ -32,19 +40,14 @@ export function belowThreshold(ctx: AppContext, score: number): boolean {
 }
 
 type Prepared =
-  | { ok: true; text: string; media: { mimeType: string; base64: string }[] }
-  | { ok: false; reason: "too_large" | "unsupported" | "download_failed" };
-
-function canSendInline(mime: string): boolean {
-  return mime.startsWith("image/") ||
-    mime.startsWith("audio/") ||
-    mime.startsWith("video/") ||
-    mime === "application/pdf";
-}
-
-function isPlainTextMime(mime: string): boolean {
-  return mime.startsWith("text/") || mime === "application/json" || mime === "application/xml";
-}
+  | {
+    ok: true;
+    text: string;
+    media: { mimeType: string; base64: string }[];
+    /** Ovoz matnga ko'chirilmadi — baholash xatosida sababga qo'shiladi. */
+    transcriptionFailed?: boolean;
+  }
+  | { ok: false; reason: "too_large" | "unsupported" | "download_failed" | "heic" };
 
 /**
  * O'quvchi javobini AI uchun tayyorlaydi: matn, rasm, ovoz, video, PDF hammasi.
@@ -58,7 +61,7 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
     return text ? { ok: true, text, media } : { ok: false, reason: "unsupported" };
   }
 
-  const mime = content.mimeType ?? "application/octet-stream";
+  const mime = resolveMime(content.mimeType, content.fileName);
   try {
     const fileIds = (content.mediaFileIds?.length ? content.mediaFileIds : [content.fileId]).slice(
       0,
@@ -66,11 +69,19 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
     );
     for (const fileId of fileIds) {
       const bytes = await ctx.tg.downloadFile(fileId);
-      if (isPlainTextMime(mime)) {
+      if (isDocxFile(mime)) {
+        // `.docx` — ZIP: matnni ajratib, oddiy matn sifatida baholaymiz.
+        const extracted = await docxToText(bytes);
+        if (!extracted) return { ok: false, reason: "unsupported" };
+        text = `${text}\n\n${extracted}`.trim();
+      } else if (isPlainTextMime(mime)) {
         const decoded = new TextDecoder().decode(bytes).slice(0, MAX_TEXT_CHARS);
         text = `${text}\n\n${decoded}`.trim();
       } else if (canSendInline(mime)) {
         media.push({ mimeType: mime, base64: toBase64(bytes) });
+      } else if (isHeicImage(mime)) {
+        // Gemini HEIC o'qimaydi: o'quvchidan JPG/PNG so'raymiz, javob ustozga qo'lda ketadi.
+        return { ok: false, reason: "heic" };
       } else {
         return { ok: false, reason: "unsupported" };
       }
@@ -83,6 +94,7 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
 
   // Ovozli xabarni avval alohida transkripsiya modeli bilan yozuvga aylantiramiz.
   // Asl audio ham baholovchiga qoladi: speaking topshirig'ida talaffuzni tekshirish uchun kerak.
+  let transcriptionFailed = false;
   if ((content.contentType === "voice" || content.contentType === "audio") && media.length > 0) {
     try {
       const transcript = await transcribeAudio({
@@ -92,16 +104,18 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
       text = `${text}${text ? "\n\n" : ""}Ovozdan olingan matn:\n${transcript.text}`;
     } catch (error) {
       // Transkripsiya xatosi topshiriqni yo'qotmasin; eski multimodal baholash davom etadi.
+      // Ikkala urinish ham ishlamasa, baholash xatosida sabab ustozga ko'rinadi.
+      transcriptionFailed = true;
       console.error("ovoz transkripsiyasi bajarilmadi; audio bevosita baholanadi", error);
     }
   }
 
-  return { ok: true, text, media };
+  return { ok: true, text: text.slice(0, MAX_TEXT_CHARS), media, transcriptionFailed };
 }
 
 async function taskMedia(ctx: AppContext, task: TaskRow) {
   if (!task.attachment_file_id) return null;
-  const mime = task.attachment_type ?? "application/octet-stream";
+  const mime = resolveMime(task.attachment_type, null);
   if (!mime.startsWith("image/") && mime !== "application/pdf") return null;
   try {
     const bytes = await ctx.tg.downloadFile(task.attachment_file_id);
@@ -113,6 +127,17 @@ async function taskMedia(ctx: AppContext, task: TaskRow) {
 }
 
 const NUDGE_EVERY_MS = 3 * 86_400_000;
+
+/**
+ * Vazifaning yo'nalishi (Writing, Speaking, ...) — baholash mezonini tanlash uchun.
+ * Kodda hech qanday nom qotirilmagan: yo'nalish `topics` jadvalidan olinadi.
+ */
+async function trackOf(ctx: AppContext, task: TaskRow): Promise<string | null> {
+  if (task.thread_id === null) return null;
+  const chatId = Number(task.chat_id ?? ctx.chatId);
+  const topic = await ctx.db.topicByThread(chatId, Number(task.thread_id));
+  return topic?.track ?? null;
+}
 
 /**
  * O'quvchiga natijani SHAXSIY chatda yuboradi (guruh toza qoladi).
@@ -421,8 +446,13 @@ export async function handleSubmission(
     if (prepared.reason === "too_large") {
       await dmStudent(ctx, student, T.dmFileTooLarge, { nudgeIn });
     }
+    if (prepared.reason === "heic") {
+      await dmStudent(ctx, student, T.dmHeicAsk, { nudgeIn });
+    }
     const reason = prepared.reason === "too_large"
       ? "Fayl 14 MB dan katta"
+      : prepared.reason === "heic"
+      ? "HEIC rasm — AI o'qiy olmaydi (JPG/PNG kerak)"
       : prepared.reason === "unsupported"
       ? "AI bu fayl formatini o'qiy olmaydi"
       : "Faylni yuklab bo'lmadi";
@@ -438,11 +468,25 @@ export async function handleSubmission(
       answerText: prepared.text,
       media: prepared.media,
       taskMedia: await taskMedia(ctx, task),
+      track: await trackOf(ctx, task),
       settingsModel: ctx.settings.ai_model,
     });
   } catch (error) {
+    const detail = error instanceof AiError
+      ? error.reason
+      : error instanceof Error
+      ? error.message
+      : String(error);
     console.error("AI baholashda xato", error);
-    await markManual(ctx, submission, task, student, "AI javob bera olmadi — ustoz tekshirsin");
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      `AI javob bera olmadi: ${detail.slice(0, 200)}` +
+        (prepared.transcriptionFailed ? " (ovoz matnga ko'chirilmadi)" : "") +
+        " — ustoz tekshirsin",
+    );
     return;
   }
 
@@ -452,6 +496,7 @@ export async function handleSubmission(
     confidence: result.confidence,
     done: result.done,
     settings: ctx.settings,
+    minConfidence: Number(ctx.settings.ai_min_confidence ?? 0.55),
     pointsMode: task.points_mode,
     fixedPoints: task.fixed_points,
   });

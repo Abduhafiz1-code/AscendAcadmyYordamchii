@@ -68,10 +68,15 @@ Keyin:
 
 ## Buyruqlar
 
-**O'quvchi:** `/start` `/natijam` `/reyting` `/hafta` `/vazifa` `/fikr` `/qoidalar` `/savol` `/yordam`
-**Ustoz (guruhda):** `/bolim` `/yonalish` `/vazifa matn` `/oquvchilar` `/bahola 8` `/muddat 3` `/yopish` `/ochirish` `/reyting`
+**O'quvchi:** `/start` `/natijam` `/vazifalarim` `/reyting` `/hafta` `/vazifa` `/fikr` `/qoidalar` `/savol` `/yordam`
+**Ustoz (guruhda):** `/vazifalar` `/navbat` `/stat` `/bolimlar` `/profil [ism]` `/bolim` `/yonalish` `/vazifa matn` `/oquvchilar` `/bahola 8` `/muddat 3` `/yopish` `/ochirish` `/reyting`
+**Admin (guruhda):** `/ball @nik 5` — o'quvchi ballini qo'shadi yoki ayiradi (`-5`)
 **Ustoz (shaxsiy):** `/panel` `/bolimlar` `/ustoz_taklif` `/elon matn`
 **Admin (shaxsiy):** `/admin_qosh <telegram_id yoki @username>` `/adminlikdan_chiqish`
+
+`/yordam` rolga qarab buyruqlarni ko'rsatadi. `/navbat` — tekshirish kutayotgan javoblar (fayl nomi va sababi bilan), `/stat` — guruh statistikasi, `/bolimlar` — bo'limlar sog'lig'i (nomi, turi, yo'nalishi, oxirgi vazifasi), `/vazifalarim` — o'quvchining faol vazifalari.
+
+Ustoz vazifa tashlaganda bot **shaxsiy chatga qisqa tasdiq** yuboradi: vazifa raqami, matni va aniqlangan muddat (yoki standart muddat). Muddatni to'g'rilash: vazifa xabariga reply qilib `/muddat 3 kun`. Muddat tugashiga 3 soat qolganda topshirmagan o'quvchilarga bir marta eslatma boradi.
 
 ## Baholash va ball
 
@@ -100,13 +105,26 @@ O'quvchi `/fikr` yoki «💬 Fikr bildirish» bilan yozadi → `feedback` jadval
 ## Testlar
 
 ```bash
-npm test      # 31 ta test: bo'lim tanish, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, reyting rasmi
+npm test      # 48 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari
 npm run check # tip tekshiruvi
 ```
+
+## Muammolarni topish
+
+1. **Loglar:** Supabase Dashboard → Edge Functions → `telegram` (yoki `worker`) → Logs. Har bir update o'z `update_id` si bilan yoziladi. Muhim xatolar (baza, AI, fayl) adminlarga Telegramda ham boradi — bir xil xato 10 daqiqada bir martadan ko'p yuborilmaydi.
+2. **Migratsiyalar:** `npx supabase db push`. `processed_updates` jadvalida `status` va `claimed_at`, `app_settings` da `ai_min_confidence` ustunlari bo'lishi kerak (`20261204000000_update_state_and_ai_confidence.sql`).
+3. **Secretlar:** `npx supabase secrets list`. Kerak: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `AI_API_KEY`, `ADMIN_TELEGRAM_IDS`, `WORKER_SECRET`.
+4. **Webhook:** `bash scripts/setup_bot.sh` yoki `curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"` — `last_error_message` ni ko'ring.
+5. **Bot guruhda:** bot admin bo'lsin; BotFather → Bot Settings → **Group Privacy → Turn off**; botni guruhdan chiqarib qayta qo'shing.
+6. **Vazifa qabul qilinmayapti:** guruhda `/bolimlar`. «⚠️ turi noma'lum» bo'lsa, ustoz vazifa tashlaganda bot bo'limni avtomatik **vazifa** deb belgilaydi va shaxsiy chatga tasdiq yuboradi. Xohlasa `/bolim` bilan tasdiqlaydi.
+7. **Javob baholanmayapti:** `/navbat` da javob bormi? `AI_API_KEY` va model to'g'rimi? 14 MB dan katta fayl qabul qilinmaydi. `.docx` matni ajratiladi, `.m4a/.opus/.amr` kengaytmadan aniqlanadi, HEIC rasmda o'quvchidan JPG/PNG so'raladi va javob ustozga qo'lda ketadi.
+8. **Sozlama saqlanmayapti:** panel «⚠️ Saqlanmadi: ...» bilan sababni ko'rsatadi — odatda migration qo'llanmagan yoki `app_settings` qatori yo'q.
+9. **Javob yo'qolmayapti:** update ikki bosqichda belgilanadi (`processing` → `done`). Funksiya yiqilsa belgi o'chiriladi; Telegram qayta yuborganda update qayta ishlanadi (3 daqiqadan oshgan `processing` eskirgan hisoblanadi).
 
 ## Muhim eslatmalar
 
 - **Maxfiylik:** `.env` ni gitga qo'shmang. Agar kalitlar boshqalarga ko'rinib qolgan bo'lsa, almashtiring (BotFather `/revoke`, Supabase API keys, AI kaliti).
+- **Admin huquqi:** `ADMIN_TELEGRAM_IDS` faqat birinchi adminni belgilaydi — u botga birinchi marta yozganda bazaga `admin` roli saqlanadi. Keyin adminlar faqat baza orqali boshqariladi (`/admin_qosh`, `/adminlikdan_chiqish`), shuning uchun secret o'zgarsa ham huquq chalkashmaydi.
 - **Reaksiyalar:** Telegram botlarga faqat ruxsat etilgan emojilarni beradi (👍 🔥 💯 👀 🤔 👌 🤷 ...). «✅» ruxsat etilmagan.
 - **Reyting rasmi** shrift va wasm ni birinchi chaqiruvda internetdan yuklaydi (keshlanadi). Yuklanmasa matnli reyting yuboriladi.
 - Rasmli qoidalarni o'zgartirish: `scripts/gen_onboarding.py` ni tahrirlab `npm run slides`.

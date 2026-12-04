@@ -1,11 +1,18 @@
 import { type AppContext, notifyStaff, reply } from "../context.ts";
 import { onboardingSlide } from "../assets/onboarding.ts";
-import { classifyTopicName, routeThread, topicTypeLabel, trackLabel } from "../logic/routing.ts";
+import { adminTgIds } from "../env.ts";
+import {
+  classifyTopicName,
+  isStaffTopic,
+  routeThread,
+  topicTypeLabel,
+  trackLabel,
+} from "../logic/routing.ts";
 import { sendLeaderboardCard } from "../logic/leaderboardCard.ts";
 import { startOfWeek } from "../logic/period.ts";
 import { extractDue, parseDue, splitAnswerKey } from "../logic/taskParse.ts";
-import { esc, fmtDateTime, truncate } from "../logic/format.ts";
-import { fill, T } from "../texts.ts";
+import { esc, fmtDateTime, fmtPoints, truncate } from "../logic/format.ts";
+import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
 import { startBotKeyboard, taskKeyboard, topicTypeKeyboard } from "../ui.ts";
 import {
   commandArgs,
@@ -17,6 +24,7 @@ import {
 } from "../telegram.ts";
 import { transcribeAudio } from "../ai.ts";
 import { ensureUser } from "./onboarding.ts";
+import { renderMyTasks } from "./panel.ts";
 import type { SettingsRow, TaskKind, TaskRow, TopicRow, UserRow } from "../types.ts";
 import { applyTeacherGrade, handleSubmission } from "./submissions.ts";
 import { answerQuestion } from "./aiTutor.ts";
@@ -187,6 +195,31 @@ function hasMedia(content: ExtractedContent | null): boolean {
   return Boolean(content?.fileId);
 }
 
+/**
+ * Forum guruhining General bo'limi: u yerda vazifa ham, o'quvchi javobi ham qabul qilinmaydi.
+ * Aks holda General dagi suhbat tasodifiy ochiq vazifaga baholanadi.
+ * Oddiy (bo'limsiz) guruhda thread ID null bo'ladi — u ishlashda davom etadi.
+ */
+function isForumGeneral(ctx: AppContext): boolean {
+  const chat = ctx.message?.chat;
+  if (!chat?.is_forum) return false;
+  if (ctx.threadId !== null && ctx.threadId !== 0) return false;
+  return !ctx.message?.reply_to_message?.forum_topic_created;
+}
+
+/** Vazifa yaratgan ustozga shaxsiy chatga qisqa tasdiq; DM yopiq bo'lsa ustozlar bo'limiga. */
+async function notifyTaskCreator(ctx: AppContext, text: string): Promise<void> {
+  if (ctx.sender.id > 0) {
+    try {
+      await ctx.tg.sendMessage(ctx.sender.id, text);
+      return;
+    } catch (error) {
+      console.error("ustozga vazifa tasdiqi yuborilmadi", error);
+    }
+  }
+  await notifyStaff(ctx, text);
+}
+
 export async function createTaskFromContent(
   ctx: AppContext,
   kind: TaskKind,
@@ -203,14 +236,16 @@ export async function createTaskFromContent(
   // Qisqa suhbat xabarlari ("ok", "yaxshi") vazifa emas.
   // Vazifa deb belgilangan bo'limda ustoz yuborgan har qanday matn/media topshiriq hisoblanadi.
 
-  const parsedDue = extractDue(raw);
-  const taskText = parsedDue.text || (parsedDue.due ? content.fileName ?? "" : raw) ||
+  // Javob kaliti ("Javob: ...") muddat qidiruviga qo'shilmaydi — kalit ichidagi
+  // hafta kuni ("Sunday") muddat deb o'chirilib ketmasin.
+  const { prompt: promptBody, answerKey } = splitAnswerKey(raw);
+  const parsedDue = extractDue(promptBody);
+  const prompt = parsedDue.text ||
+    (parsedDue.due ? content.fileName ?? "" : promptBody) ||
     content.fileName || "Fayl topshirig'i";
-  const { prompt, answerKey } = splitAnswerKey(
-    taskText,
-  );
   const dueHours = options.dueHours ?? ctx.settings.default_due_hours ?? DEFAULT_DUE_HOURS[kind];
   const title = truncate(prompt || content.fileName || "Fayl topshirig'i", 60);
+  const dueAt = parsedDue.due ?? new Date(Date.now() + dueHours * 3_600_000);
 
   let createdTask: { id: number };
   try {
@@ -231,7 +266,7 @@ export async function createTaskFromContent(
         : null,
       attachment_file_id: content.fileId,
       attachment_type: content.mimeType,
-      due_at: (parsedDue.due ?? new Date(Date.now() + dueHours * 3_600_000)).toISOString(),
+      due_at: dueAt.toISOString(),
       created_by: ctx.user?.id ?? null,
     });
   } catch (error) {
@@ -259,15 +294,21 @@ export async function createTaskFromContent(
     }
     return;
   }
-  if (!parsedDue.due) {
-    await notifyStaff(
-      ctx,
-      `⏰ Vazifa #${createdTask.id} uchun muddat matnda topilmadi.\n\n` +
-        `Ustoz, bu vazifaga qancha muddat kerak? Vazifa xabariga reply qilib ` +
-        `/muddat 3 kun (yoki /muddat 6 soat, /muddat 2026-12-01) yuboring.\n` +
-        `Hozircha standart muddat: ${dueHours} soat. Muddat o'tsa javoblar qabul qilinmaydi.`,
-    );
-  }
+  // Ustozga qisqa tasdiq: vazifa raqami, matni va aniqlangan muddat (yoki standart muddat).
+  await notifyTaskCreator(
+    ctx,
+    parsedDue.due
+      ? fill(T.taskConfirmed, {
+        id: createdTask.id,
+        prompt: esc(truncate(prompt, 160)),
+        due: fmtDateTime(dueAt.toISOString(), ctx.settings.tz),
+      })
+      : fill(T.taskConfirmedNoDue, {
+        id: createdTask.id,
+        prompt: esc(truncate(prompt, 160)),
+        hours: dueHours,
+      }),
+  );
   // Guruhga xabar yozmaymiz — faqat 👌 reaksiya: bot vazifani qabul qildi.
   await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.taskPosted);
 }
@@ -603,6 +644,24 @@ function isChatterNotSubmission(content: ExtractedContent | null, repliedTask: b
   return stripped.length === 0 && text.length <= 40;
 }
 
+/**
+ * Ustozning qisqa suhbati vazifa emas: "yaxshi", "ok" yoki bo'lim nomini takrorlash ("Writing").
+ * Media, raqam yoki uzun topshiriq matni har doim vazifa bo'lib qoladi.
+ */
+function isTeacherChatter(content: ExtractedContent | null, topicName: string | null): boolean {
+  if (!content) return true;
+  if (hasMedia(content)) return false;
+  if (isChatterNotSubmission(content, false)) return true;
+  const text = content.text.trim().toLowerCase();
+  if (!text || /\d/.test(text)) return false;
+  const name = (topicName ?? "").toLowerCase();
+  if (!name) return false;
+  const clean = text.replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (!clean) return false;
+  // Faqat bo'lim nomini takrorlagan qisqa matn — suhbat, vazifa emas.
+  return clean.length <= 20 && name.includes(clean);
+}
+
 function mentionedTrack(text: string): string | null {
   const value = text.toLowerCase();
   const tracks: [RegExp, string][] = [
@@ -643,11 +702,13 @@ async function chooseAnswerTask(
     );
     if (match) return match.task;
   }
-  const inThread = candidates.find((task) =>
-    task.thread_id !== null && Number(task.thread_id) === Number(ctx.threadId)
-  );
+  // Bo'limsiz oddiy guruhda vazifa `thread_id = null`, xabar esa thread 0 bilan keladi.
+  const currentThread = Number(ctx.threadId ?? 0);
+  const inThread = candidates.find((task) => Number(task.thread_id ?? 0) === currentThread);
   if (inThread) return inThread;
-  return candidates[0] ?? null;
+  // Boshqa bo'limdagi vazifani taxmin qilib olmaymiz: javob noto'g'ri vazifaga
+  // baholanib ketmasin. Eski vazifaga javob berish uchun o'quvchi unga reply qiladi.
+  return null;
 }
 
 async function routeGroupMessage(
@@ -657,6 +718,8 @@ async function routeGroupMessage(
 ): Promise<void> {
   const message = ctx.message;
   if (!message) return;
+  // Forum General: suhbat, vazifa ham, javob ham emas.
+  if (isForumGeneral(ctx)) return;
   const student = route.type === "student" ? await ctx.db.userById(route.userId) : null;
   const content = extractContent(message);
   const replyTo = message.reply_to_message;
@@ -670,15 +733,20 @@ async function routeGroupMessage(
   }
   // Boshqa bo'limlarda (General, ustozlar, noma'lum) bot jim turadi — spam yo'q.
   if (route.type === "staff" && !repliedTask) return;
-  if (
-    route.type === "ignored" && !repliedTask && (!topic || topic.announced) &&
-    topic?.thread_id !== 0
-  ) {
-    // Noma'lum bo'limga o'quvchi fayl tashlasa — ustozdan bir marta so'raymiz.
-    if (topic && !ctx.isTeacher && content && !isChatterNotSubmission(content, false)) {
-      await askTopicTypeOnce(ctx, topic);
+  if (route.type === "ignored" && !repliedTask) {
+    // «Ustozlar» bo'limi: bot aralashmaydi (u yerda vazifa ham berilmaydi).
+    if (isStaffTopic(topic?.name)) return;
+    // «Reyting / e'lon» bo'limi: vazifa va o'quvchi javobi qabul qilinmaydi.
+    if (classifyTopicName(topic?.name).type === "announce") return;
+    if (!ctx.isTeacher) {
+      if (!content || isChatterNotSubmission(content, false)) return;
+      // Bo'lim turi belgilanmagan bo'lsa ham, unda faol vazifa bo'lsa javobni qabul qilamiz.
+      const open = await ctx.db.latestTaskInThread(ctx.chatId, ctx.threadId);
+      if (!open) {
+        if (topic) await askTopicTypeOnce(ctx, topic);
+        return;
+      }
     }
-    if (!topic || topic.announced) return;
   }
 
   const kind: TaskKind = route.type === "self_study"
@@ -694,7 +762,12 @@ async function routeGroupMessage(
       route.type === "group_root" || route.type === "unknown_topic" || route.type === "questions"
     ) return;
     if (!content) return;
+    // Ustoz ham suhbatlashadi: mavjud xabarga izoh yoki qisqa "yaxshi/ok" — yangi vazifa emas.
+    if (replyTo && !replyTo.forum_topic_created && !hasMedia(content)) return;
+    if (isTeacherChatter(content, topic?.name ?? null)) return;
     await createTaskFromContent(ctx, kind, content, { assignedUserId: student?.id ?? null });
+    // Turi belgilanmagan bo'limda vazifa saqlanib qoldi — ustozga bir marta eslatamiz.
+    if (route.type === "ignored" && topic) await announceAutoTaskTopic(ctx, topic);
     return;
   }
 
@@ -792,13 +865,253 @@ async function groupLeaderboard(ctx: AppContext, since: Date | null) {
   return rows.filter((row) => ids.has(Number(row.user_id)));
 }
 
+const ROLE_LABEL: Record<string, string> = {
+  admin: "👑 Admin",
+  teacher: "👨‍🏫 Ustoz",
+  student: "🎓 O'quvchi",
+};
+
+function roleLabelOf(ctx: AppContext): string {
+  if (ctx.isAdmin) return ROLE_LABEL.admin;
+  if (ctx.isTeacher) return ROLE_LABEL.teacher;
+  return ROLE_LABEL.student;
+}
+
+/**
+ * Turi belgilanmagan bo'limda ustoz vazifasi qabul qilinganini aytadi va bo'limni
+ * "vazifa" deb belgilaydi — keyingi o'quvchi javoblari jim tashlab yuborilmaydi.
+ * Nomi aniq "e'tiborsiz" bo'limlar (Darslar, Chat, Ustozlar) o'z turida qoladi:
+ * ularda vazifa baribir saqlanadi, lekin tur avtomatik o'zgartirilmaydi.
+ */
+async function announceAutoTaskTopic(ctx: AppContext, topic: TopicRow): Promise<void> {
+  if (isStaffTopic(topic.name)) return;
+  const guess = classifyTopicName(topic.name);
+  const unknown = !topic.name || !guess.confident;
+  const firstTime = await ctx.db.claimTopicAnnounce(topic.id);
+  if (unknown && topic.type !== "task") {
+    await ctx.db.updateTopic(topic.id, { type: "task" });
+    topic = { ...topic, type: "task" };
+  }
+  if (!firstTime) return;
+  await announceTopic(
+    ctx,
+    topic,
+    fill(T.topicNewAutoTask, { name: esc(topic.name ?? `#${topic.thread_id}`) }),
+  );
+}
+
+/** /bolimlar — guruh bo'limlari sog'ligi: nomi, turi, yo'nalishi va oxirgi vazifasi. */
+async function showTopicsHealth(ctx: AppContext): Promise<void> {
+  if (!ctx.isTeacher && !ctx.isAdmin) {
+    await reply(ctx, T.onlyStaff);
+    return;
+  }
+  const topics = await ctx.db.topicsOfChat(ctx.chatId);
+  if (topics.length === 0) {
+    await reply(ctx, T.topicsHealthEmpty);
+    return;
+  }
+  const lines = [fill(T.topicsHealthTitle, { count: topics.length }), ""];
+  for (const topic of topics.slice(0, 20)) {
+    const guess = classifyTopicName(topic.name);
+    const unsure = !topic.name || !guess.confident;
+    const last = await ctx.db.lastTaskInThreadAnyStatus(ctx.chatId, topic.thread_id);
+    lines.push(
+      `• <b>${esc(topic.name ?? `#${topic.thread_id}`)}</b> — ${topicTypeLabel(topic.type)}` +
+        (topic.track ? ` · ${esc(trackLabel(topic.track))}` : "") +
+        (unsure ? " ⚠️ turi noma'lum" : ""),
+    );
+    lines.push(
+      last
+        ? `   📝 Oxirgi vazifa: #${last.id} · ${last.status}`
+        : "   📝 Hali vazifa yo'q",
+    );
+  }
+  await reply(ctx, lines.join("\n"));
+}
+
+/** /vazifalar — joriy guruhdagi faol vazifalar (yopish tugmalari bilan). */
+async function listChatTasks(ctx: AppContext): Promise<void> {
+  if (!ctx.isTeacher && !ctx.isAdmin) {
+    await reply(ctx, T.onlyStaff);
+    return;
+  }
+  const tasks = await ctx.db.activeTasksInChat(ctx.chatId, 10);
+  if (tasks.length === 0) {
+    await reply(ctx, T.tasksChatEmpty);
+    return;
+  }
+  const lines = [fill(T.tasksChatTitle, { count: tasks.length }), ""];
+  for (const task of tasks) {
+    const due = task.due_at ? fmtDateTime(task.due_at, ctx.settings.tz) : "muddat belgilanmagan";
+    lines.push(
+      `#${task.id} · ${TASK_KIND_LABEL[task.kind]} · ${
+        esc(truncate(task.title ?? task.prompt, 45))
+      }`,
+      `   ⏰ ${due}`,
+    );
+  }
+  const rows = tasks.slice(0, 6).map((task) => [{
+    text: `🔒 Yopish #${task.id}`,
+    callback_data: `t:close:${task.id}`,
+  }]);
+  await reply(ctx, lines.join("\n"), { markup: { inline_keyboard: rows } });
+}
+
+/** /navbat — ustoz tekshirishini kutayotgan javoblar. */
+async function showGradeQueue(ctx: AppContext): Promise<void> {
+  if (!ctx.isTeacher && !ctx.isAdmin) {
+    await reply(ctx, T.onlyStaff);
+    return;
+  }
+  const queue = await ctx.db.manualQueueInChat(ctx.chatId, 6);
+  if (queue.length === 0) {
+    await reply(ctx, T.queueEmpty);
+    return;
+  }
+  const lines = [fill(T.queueTitle, { count: queue.length }), ""];
+  for (const submission of queue) {
+    const student = await ctx.db.userById(submission.user_id);
+    const task = await ctx.db.taskById(submission.task_id);
+    lines.push(
+      `#${submission.id} · <b>${esc(student?.full_name ?? "O'quvchi")}</b> · ${
+        esc(truncate(task?.title ?? "Vazifa", 35))
+      }`,
+      `   ${submission.file_name ? `📎 ${esc(truncate(submission.file_name, 26))}` : submission.content_type}` +
+        (submission.ai_score !== null ? ` · AI ${fmtPoints(submission.ai_score)}` : ""),
+    );
+    if (submission.ai_feedback) {
+      lines.push(`   📌 ${esc(truncate(submission.ai_feedback, 110))}`);
+    }
+  }
+  const rows = queue.map((submission) => [{
+    text: `Baholash #${submission.id}`,
+    callback_data: `g:${submission.id}:ask`,
+  }]);
+  await reply(ctx, lines.join("\n"), { markup: { inline_keyboard: rows } });
+}
+
+/** /stat — guruh bo'yicha qisqa statistika. */
+async function showChatStats(ctx: AppContext): Promise<void> {
+  if (!ctx.isTeacher && !ctx.isAdmin) {
+    await reply(ctx, T.onlyStaff);
+    return;
+  }
+  const since = new Date(Date.now() - 86_400_000);
+  const stats = await ctx.db.chatStats(ctx.chatId, since);
+  const members = await ctx.db.membersOfChat(ctx.chatId);
+  await reply(ctx, fill(T.statTitle, {
+    tasks: stats.activeTasks,
+    today: stats.todaySubmissions,
+    queue: stats.queue,
+    members: members.length,
+  }));
+}
+
+/** /profil — o'quvchi haqida qisqa ma'lumot (xabariga reply yoki ism bilan). */
+async function showStudentProfile(ctx: AppContext, query: string): Promise<void> {
+  if (!ctx.isTeacher && !ctx.isAdmin) {
+    await reply(ctx, T.onlyStaff);
+    return;
+  }
+  const replyFrom = ctx.message?.reply_to_message?.from;
+  const student = replyFrom
+    ? await ctx.db.userByTg(replyFrom.id)
+    : query
+    ? await ctx.db.findStudent(query)
+    : null;
+  if (!student) {
+    await reply(ctx, T.studentNotFound);
+    return;
+  }
+  const rows = await ctx.db.leaderboard(null, null);
+  const stat = rows.find((row) => Number(row.user_id) === student.id);
+  const submissions = await ctx.db.userSubmissions(student.id, 30);
+  const done = submissions.filter((item) =>
+    item.status === "graded" || item.status === "ai_graded"
+  ).length;
+  const waiting = submissions.filter((item) =>
+    item.status === "pending" || item.status === "manual"
+  ).length;
+  const missed = submissions.filter((item) => item.status === "missed").length;
+  const active = await ctx.db.activeTasksForStudent(student);
+  await reply(ctx, fill(T.profileTitle, {
+    name: esc(student.full_name ?? "O'quvchi"),
+    role: ` · ${ROLE_LABEL[student.role] ?? student.role}`,
+    points: fmtPoints(stat?.points ?? 0),
+    place: stat?.place ? `${stat.place}/${rows.length}` : "—",
+    tasks: active.length,
+    done,
+    pending: waiting,
+    missed,
+    id: student.tg_id,
+  }));
+}
+
+/** /ball — faqat admin: o'quvchiga qo'lda ball yozish. */
+async function adjustStudentPoints(ctx: AppContext, raw: string): Promise<void> {
+  if (!ctx.isAdmin) {
+    await reply(ctx, T.onlyAdmin);
+    return;
+  }
+  const parts = raw.trim().split(/\s+/).filter(Boolean);
+  const replyFrom = ctx.message?.reply_to_message?.from;
+  const first = (parts[0] ?? "").replace(",", ".");
+  let target: UserRow | null = null;
+  let valueText = "";
+  if (replyFrom && first !== "" && Number.isFinite(Number(first))) {
+    target = await ctx.db.userByTg(replyFrom.id);
+    valueText = first;
+  } else if (parts.length >= 2) {
+    const who = parts[0].replace(/^@/, "");
+    target = /^\d{5,}$/.test(who)
+      ? await ctx.db.userByTg(Number(who))
+      : await ctx.db.userByUsername(who);
+    valueText = parts[1];
+  }
+  if (!target) {
+    await reply(ctx, T.pointsNeedUser);
+    return;
+  }
+  if (target.role !== "student") {
+    await reply(ctx, "Ball faqat o'quvchiga yoziladi.");
+    return;
+  }
+  const value = Number(valueText.replace(",", "."));
+  if (!Number.isFinite(value) || value === 0 || value < -100 || value > 100) {
+    await reply(ctx, T.pointsBad);
+    return;
+  }
+  await ctx.db.upsertPointEvent({
+    user_id: target.id,
+    kind: "adjustment",
+    points: value,
+    note: `Qo'lda: ${ctx.sender.id}`,
+  });
+  await reply(ctx, fill(T.pointsAdjusted, {
+    name: esc(target.full_name ?? "O'quvchi"),
+    points: `${value > 0 ? "+" : ""}${fmtPoints(value)}`,
+  }));
+}
+
+/** /vazifalarim — o'quvchi o'zining faol vazifalarini guruhda ko'radi. */
+async function showMyTasksInGroup(ctx: AppContext): Promise<void> {
+  const sender = await ensureUser(ctx);
+  if (sender.role !== "student" || sender.status !== "active") {
+    await reply(ctx, T.onlyStudent);
+    return;
+  }
+  await reply(ctx, await renderMyTasks(ctx, sender));
+}
+
 export async function handleGroup(ctx: AppContext): Promise<void> {
   const settings = ctx.settings;
   const text = ctx.message?.text ?? "";
 
   // Guruh admini ham /bolim va vazifa berish huquqiga ega; bot adminlari alohida taniladi.
   await recognizeTelegramStaff(ctx);
-  if (!ctx.user && ctx.isAdmin) await ensureUser(ctx);
+  // ADMIN_TELEGRAM_IDS faqat birinchi adminni belgilaydi; keyingi manba — bazadagi rol.
+  if (!ctx.user && (ctx.isAdmin || adminTgIds().includes(ctx.sender.id))) await ensureUser(ctx);
 
   if (isCommand(text, "/ulash")) {
     await linkGroup(ctx);
@@ -878,7 +1191,8 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
     return;
   }
   if (isCommand(text, "/yordam") || isCommand(text, "/help")) {
-    await reply(ctx, ctx.isTeacher ? T.helpStaff : T.helpStudent);
+    const help = ctx.isAdmin ? T.helpAdmin : ctx.isTeacher ? T.helpStaff : T.helpStudent;
+    await reply(ctx, `${fill(T.roleHeader, { role: roleLabelOf(ctx) })}\n\n${help}`);
     return;
   }
   if (isCommand(text, "/mavzu")) {
@@ -920,6 +1234,35 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
   }
   if (isCommand(text, "/bahola")) {
     await gradeByReply(ctx, commandArgs(text, "/bahola"));
+    return;
+  }
+  if (isCommand(text, "/vazifalar") || isCommand(text, "/vazifalar_royxati")) {
+    await listChatTasks(ctx);
+    return;
+  }
+  if (isCommand(text, "/navbat") || isCommand(text, "/tekshir")) {
+    await showGradeQueue(ctx);
+    return;
+  }
+  if (isCommand(text, "/stat") || isCommand(text, "/statistika")) {
+    await showChatStats(ctx);
+    return;
+  }
+  if (isCommand(text, "/bolimlar")) {
+    await showTopicsHealth(ctx);
+    return;
+  }
+  if (isCommand(text, "/profil") || isCommand(text, "/kim")) {
+    const command = isCommand(text, "/profil") ? "/profil" : "/kim";
+    await showStudentProfile(ctx, commandArgs(text, command));
+    return;
+  }
+  if (isCommand(text, "/ball")) {
+    await adjustStudentPoints(ctx, commandArgs(text, "/ball"));
+    return;
+  }
+  if (isCommand(text, "/vazifalarim") || isCommand(text, "/mening_vazifalarim")) {
+    await showMyTasksInGroup(ctx);
     return;
   }
   if (isCommand(text, "/topshiraolmadim")) {

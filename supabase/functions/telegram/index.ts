@@ -2,6 +2,7 @@
 import { buildContext } from "../_shared/context.ts";
 import { db } from "../_shared/db.ts";
 import { env } from "../_shared/env.ts";
+import { reportCriticalError } from "../_shared/logic/alerts.ts";
 import { background, jsonResponse } from "../_shared/runtime.ts";
 import { botApi } from "../_shared/telegram.ts";
 import { handleCallback } from "../_shared/handlers/callbacks.ts";
@@ -85,6 +86,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
     console.error("update dedup xatosi", error);
   }
 
-  background(handleUpdate(update), `update ${update.update_id}`);
+  // Ikki bosqichli himoya: faqat muvaffaqiyatli tugagach "bajarildi" bo'ladi.
+  // Xato bo'lsa belgi o'chiriladi va Telegram qayta yuborganda update qayta ishlanadi.
+  background(
+    handleUpdate(update)
+      .then(() => database.finishUpdate(update.update_id))
+      .catch(async (error) => {
+        await database.releaseUpdate(update.update_id);
+        await reportCriticalError(error, `update ${update.update_id}`);
+        throw error;
+      }),
+    `update ${update.update_id}`,
+  );
   return jsonResponse({ ok: true });
 });

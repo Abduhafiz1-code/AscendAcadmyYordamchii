@@ -353,12 +353,44 @@ Qoidalar:
 - Faqat quyidagi JSON ni qaytar: {"score": number, "feedback": string, "confidence": number, "done": boolean}
 - confidence — 0 dan 1 gacha ishonch darajasi.`;
 
+/**
+ * Yo'nalish bo'yicha baholash mezoni. Kodda bo'lim ID si qotirilmagan:
+ * yo'nalish `topics.track` dan olinadi (Writing, Speaking, ...).
+ */
+const TRACK_RUBRIC: Record<string, string> = {
+  writing:
+    "Writing mezoni: fikrning to'liqligi (25%), tuzilishi va bog'lanish (25%), lug'at boyligi (25%), grammatika va imlo (25%). Qo'lyozma/rasm bo'lsa, o'qilganini ayt.",
+  speaking:
+    "Speaking mezoni: topshiriqni bajarish (25%), ravonlik (25%), grammatika (25%), talaffuz va lug'at (25%). Ovoz transkripti bo'lsa, asl audio bilan solishtir va talaffuz xatolarini aniq ayt.",
+  listening:
+    "Listening mezoni: topshiriqni tushunish (40%), tafsilotlarni to'g'ri ajratish (30%), javobning ravonligi (30%). Xato bo'lsa, aynan qaysi tafsilot chalkashganini ayt.",
+  reading:
+    "Reading mezoni: matnni tushunish (40%), savolga aniq javob (30%), dalil keltirish (30%). Javob matnda bo'lmasa pasaytir.",
+  grammar:
+    "Grammar mezoni: qoidaning to'g'ri qo'llanishi (50%), xatolar soni va turi (30%), misollarning tabiiyligi (20%). Har bir xatoni aniq ko'rsat.",
+  vocabulary:
+    "Vocabulary mezoni: so'zning to'g'ri ma'nosi va qo'llanishi (50%), kontekstga mosligi (30%), xilma-xillik (20%).",
+  pronunciation:
+    "Pronunciation mezoni: tovushlar aniqligi (40%), urg'u va ohang (30%), ravonlik (30%).",
+  translation:
+    "Translation mezoni: ma'no aniqligi (50%), tabiiylik (30%), uslub (20%). So'zma-so'z tarjimani pasaytir.",
+  self_study:
+    "Self study mezoni: mashq haqiqatan bajarilganmi, topshiriq talabi to'liq bajarilganmi. Bajarilmagan bo'lsa done = false.",
+};
+
+function gradingSystem(track?: string | null): string {
+  const rubric = track ? TRACK_RUBRIC[track.toLowerCase()] : null;
+  return rubric ? `${GRADING_SYSTEM}\n\n${rubric}` : GRADING_SYSTEM;
+}
+
 export interface GradeInput {
   task: Pick<TaskRow, "kind" | "prompt" | "title" | "answer_key" | "criteria">;
   studentName: string;
   answerText: string;
   media: { mimeType: string; base64: string }[];
   taskMedia?: { mimeType: string; base64: string } | null;
+  /** Yo'nalish (writing, speaking, ...) — baholash mezoni uchun. */
+  track?: string | null;
   settingsModel?: string | null;
 }
 
@@ -389,7 +421,7 @@ export async function gradeSubmission(input: GradeInput): Promise<GradeResult> {
     for (const media of input.media) parts.push({ inline: media });
   }
 
-  const { text, model } = await generate(GRADING_SYSTEM, parts, {
+  const { text, model } = await generate(gradingSystem(input.track), parts, {
     json: true,
     maxTokens: 900,
     settingsModel: input.settingsModel,

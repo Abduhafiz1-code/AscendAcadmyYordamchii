@@ -66,8 +66,9 @@ export async function buildContext(
     anonymousGroupAdmin ||
       (user && (user.role === "admin" || user.role === "teacher") && user.status === "active"),
   );
-  const isAdmin = Boolean(user?.role === "admin" && user.status === "active") ||
-    (adminTgIds().includes(sender.id) && user?.admin_opt_out !== true);
+  // Admin huquqining yagona manbasi — bazadagi rol. `ADMIN_TELEGRAM_IDS` faqat birinchi
+  // adminni belgilaydi (ensureUser uni bazaga yozadi); keyin huquq faqat shu yerdan beriladi.
+  const isAdmin = Boolean(user?.role === "admin" && user.status === "active");
 
   return {
     tg,

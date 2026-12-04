@@ -93,6 +93,16 @@ export function normalizeTopicName(name: string): string {
 }
 
 /**
+ * «Ustozlar» bo'limi: u yerda bot vazifa ham, o'quvchi javobini ham qabul qilmaydi.
+ * Nomdan aniqlanadi — kodda thread ID qotirilmagan.
+ */
+export function isStaffTopic(rawName: string | null | undefined): boolean {
+  const name = normalizeTopicName(rawName ?? "");
+  if (!name) return false;
+  return /ustoz|teacher|staff|admin|hisobot|log\b/.test(name);
+}
+
+/**
  * Bo'lim nomidan turini taxmin qiladi. Kodda hech qanday ID qotirilmagan:
  * "Writing", "Speaking", "Self study", "Savollar" kabi nomlar o'zgarsa ham ishlaydi.
  */
@@ -109,7 +119,7 @@ export function classifyTopicName(rawName: string | null | undefined): TopicGues
   if (/reyting|natija|e'?lon|leaderboard|announce|yangilik|\btop\b/.test(name)) {
     return { type: "announce", track: null, confident: true };
   }
-  if (/ustoz|teacher|staff|admin|hisobot|log\b/.test(name)) {
+  if (isStaffTopic(name)) {
     return { type: "ignore", track: null, confident: true };
   }
   if (/offline|online|dars|lesson|mavzu|material|chat|suhbat|umumiy|general/.test(name)) {

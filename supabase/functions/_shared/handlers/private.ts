@@ -142,7 +142,16 @@ async function addTeacher(ctx: AppContext, raw: string): Promise<void> {
     await reply(ctx, T.teacherNotFound);
     return;
   }
-  await ctx.db.updateUser(target.id, { role: "teacher", status: "active" });
+  try {
+    await ctx.db.updateUser(target.id, { role: "teacher", status: "active" });
+  } catch (error) {
+    console.error("ustoz saqlanmadi", error);
+    await reply(
+      ctx,
+      `⚠️ Ustoz saqlanmadi: ${esc(error instanceof Error ? error.message : String(error))}`,
+    );
+    return;
+  }
   await reply(ctx, fill(T.newTeacher, { name: esc(target.full_name ?? "—") }));
   try {
     await ctx.tg.sendMessage(Number(target.tg_id), T.teacherAdded);
@@ -162,10 +171,24 @@ async function manageAdmin(ctx: AppContext, text: string): Promise<boolean> {
       ? await ctx.db.userByTg(Number(raw))
       : await ctx.db.userByUsername(raw);
     if (!target) {
-      await reply(ctx, "Foydalanuvchi topilmadi. Avval botga /start yuborgan bo'lishi kerak.");
+      await reply(
+        ctx,
+        "❌ Foydalanuvchi topilmadi. U avval botga /start yuborgan bo'lishi kerak — " +
+          "aks holda Telegram ID bazada yo'q.",
+      );
       return true;
     }
-    await ctx.db.updateUser(target.id, { role: "admin", status: "active", admin_opt_out: false });
+    try {
+      await ctx.db.updateUser(target.id, { role: "admin", status: "active", admin_opt_out: false });
+    } catch (error) {
+      console.error("admin saqlanmadi", error);
+      await reply(
+        ctx,
+        `⚠️ Admin saqlanmadi: ${esc(error instanceof Error ? error.message : String(error))}\n\n` +
+          "Supabase migrationlarini va bazadagi `users` jadvalini tekshiring.",
+      );
+      return true;
+    }
     await reply(ctx, `✅ ${esc(target.full_name ?? "Foydalanuvchi")} admin qilindi.`);
     try {
       await ctx.tg.sendMessage(
@@ -174,6 +197,7 @@ async function manageAdmin(ctx: AppContext, text: string): Promise<boolean> {
       );
     } catch (error) {
       console.error("yangi adminga xabar yuborilmadi", error);
+      await reply(ctx, "ℹ️ Admin qilindi, lekin unga shaxsiy xabar yuborilmadi (u botni bloklagan).");
     }
     return true;
   }
@@ -434,7 +458,16 @@ export async function handlePrivate(ctx: AppContext): Promise<void> {
       await reply(ctx, T.adminNoUser);
       return;
     }
-    await ctx.db.updateUser(target.id, { role: "admin", status: "active", admin_opt_out: false });
+    try {
+      await ctx.db.updateUser(target.id, { role: "admin", status: "active", admin_opt_out: false });
+    } catch (error) {
+      console.error("admin saqlanmadi", error);
+      await reply(
+        ctx,
+        `⚠️ Admin saqlanmadi: ${esc(error instanceof Error ? error.message : String(error))}`,
+      );
+      return;
+    }
     await reply(ctx, fill(T.adminAdded, { name: esc(target.full_name ?? "—") }));
     try {
       await ctx.tg.sendMessage(Number(target.tg_id), T.adminYouAre);

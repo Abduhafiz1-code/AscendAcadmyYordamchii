@@ -124,11 +124,19 @@ export async function panelSection(
     for (const submission of queue) {
       const student = await ctx.db.userById(submission.user_id);
       const task = await ctx.db.taskById(submission.task_id);
+      const file = submission.file_name
+        ? `📎 ${esc(truncate(submission.file_name, 26))}`
+        : submission.content_type;
       lines.push(
         `#${submission.id} · <b>${esc(student?.full_name ?? "O'quvchi")}</b>` +
           ` · ${esc(truncate(task?.title ?? "Vazifa", 30))}` +
           (submission.ai_score !== null ? ` · AI ${fmtPoints(submission.ai_score)}` : ""),
+        `   ${file}`,
       );
+      // Qo'lda tekshirish sababi (AI ishonchi past, format, transkripsiya va h.k.).
+      if (submission.ai_feedback) {
+        lines.push(`   📌 ${esc(truncate(submission.ai_feedback, 120))}`);
+      }
       rows.push([{ text: `Baholash #${submission.id}`, callback_data: `g:${submission.id}:ask` }]);
     }
     return {
@@ -274,6 +282,8 @@ export async function panelSection(
         minpct: settings.penalty_min_percent,
         remedial: settings.remedial_due_hours,
         aiLimit: settings.ai_tutor_per_day,
+        aiState: settings.ai_enabled ? "✅ yoqilgan" : "⛔️ o'chirilgan",
+        aiConf: Math.round(Number(settings.ai_min_confidence ?? 0.55) * 100),
         tz: esc(settings.tz),
       }),
       markup: settingsKeyboard(),
@@ -347,9 +357,48 @@ const SETTING_FIELDS: Record<
       return Number.isInteger(value) && value >= 1 && value <= 1000 ? value : null;
     },
   },
+  aiconf: {
+    label: "AI ishonch chegarasi (%)",
+    parse: (raw) => {
+      const value = Number(raw.replace("%", "").replace(",", "."));
+      return Number.isFinite(value) && value >= 0 && value <= 100 ? value / 100 : null;
+    },
+  },
 };
 
+const SETTING_DB_KEY: Record<string, string> = {
+  invite: "invite_code",
+  self: "self_study_points",
+  bot: "bot_task_points",
+  penalty: "daily_penalty",
+  due: "default_due_hours",
+  limit: "bot_tasks_per_day",
+  minpct: "penalty_min_percent",
+  remedial: "remedial_due_hours",
+  aiquota: "ai_tutor_per_day",
+  aiconf: "ai_min_confidence",
+};
+
+/** Sozlama qiymatini foydalanuvchiga ko'rinadigan ko'rinishda. */
+function displaySetting(field: string, value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (field === "aiconf") return `${Math.round(Number(value) * 100)}%`;
+  if (typeof value === "boolean") return value ? "yoqilgan" : "o'chirilgan";
+  return String(value);
+}
+
 export async function startSettingEdit(ctx: AppContext, field: string): Promise<string | null> {
+  // AI yoqish/o'chirish — holat tugmasi: qiymat so'ramaydi, darhol almashtiriladi.
+  if (field === "ai_toggle") {
+    const next = !ctx.settings.ai_enabled;
+    await ctx.db.updateSettings({ ai_enabled: next });
+    ctx.settings = { ...ctx.settings, ai_enabled: next };
+    return fill(T.valueSavedDetail, {
+      label: "AI",
+      from: displaySetting("ai_toggle", !next),
+      to: displaySetting("ai_toggle", next),
+    });
+  }
   const config = SETTING_FIELDS[field];
   if (!config) return null;
   await setState(ctx, "set_value", { field });
@@ -369,21 +418,26 @@ export async function saveSettingValue(ctx: AppContext, raw: string): Promise<vo
     await reply(ctx, T.valueBad);
     return;
   }
-  const map: Record<string, string> = {
-    invite: "invite_code",
-    self: "self_study_points",
-    bot: "bot_task_points",
-    penalty: "daily_penalty",
-    due: "default_due_hours",
-    limit: "bot_tasks_per_day",
-    minpct: "penalty_min_percent",
-    remedial: "remedial_due_hours",
-    aiquota: "ai_tutor_per_day",
-  };
-  const patch: Record<string, unknown> = { [map[field]]: value };
-  await ctx.db.updateSettings(patch);
+  const dbKey = SETTING_DB_KEY[field];
+  const before = (ctx.settings as unknown as Record<string, unknown>)[dbKey];
+  try {
+    await ctx.db.updateSettings({ [dbKey]: value });
+  } catch (error) {
+    console.error("sozlama saqlanmadi", field, error);
+    await reply(
+      ctx,
+      `⚠️ Saqlanmadi: ${esc(error instanceof Error ? error.message : String(error))}\n\n` +
+        "Supabase `app_settings` jadvalini va migrationlarni tekshiring.",
+    );
+    return;
+  }
+  ctx.settings = { ...ctx.settings, [dbKey]: value } as typeof ctx.settings;
   await clearState(ctx);
-  await reply(ctx, T.valueSaved);
+  await reply(ctx, fill(T.valueSavedDetail, {
+    label: config.label,
+    from: displaySetting(field, before),
+    to: displaySetting(field, value),
+  }));
 }
 
 export async function startBroadcast(ctx: AppContext): Promise<void> {
