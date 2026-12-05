@@ -10,6 +10,7 @@ import { BTN } from "../functions/_shared/texts.ts";
 import { defaultSettings } from "../functions/_shared/db.ts";
 import { resetAiBreakers } from "../functions/_shared/ai.ts";
 import type {
+  JointStudyRow,
   SettingsRow,
   TaskRow,
   TgMessage,
@@ -271,6 +272,59 @@ class FakeDb {
         points: input.points,
       });}
     return Promise.resolve();
+  }
+
+  joint: JointStudyRow[] = [];
+  private jointSeq = 1;
+  jointStudyCountSince(userId: number, since: Date) {
+    return Promise.resolve(
+      this.joint.filter((row) =>
+        row.user_id === userId && row.created_at >= since.toISOString()
+      ).length,
+    );
+  }
+  jointStudyByFileUnique(fileUniqueId: string) {
+    return Promise.resolve(this.joint.find((row) => row.file_unique_id === fileUniqueId) ?? null);
+  }
+  createJointStudy(input: Partial<JointStudyRow>) {
+    const row = {
+      id: this.jointSeq++,
+      partner_user_id: null,
+      partner_name: null,
+      chat_id: null,
+      message_id: null,
+      file_id: null,
+      file_unique_id: null,
+      platform: null,
+      duration_minutes: null,
+      participants: null,
+      participant_names: [],
+      status: "pending",
+      legibility: null,
+      confidence: null,
+      suspicious: false,
+      ai_note: null,
+      ai_provider: null,
+      ai_model: null,
+      points_awarded: 0,
+      partner_points_awarded: 0,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_at: new Date().toISOString(),
+      ...input,
+    } as JointStudyRow;
+    this.joint.push(row);
+    return Promise.resolve(row);
+  }
+  updateJointStudy(id: number, patch: Partial<JointStudyRow>) {
+    const row = this.joint.find((item) => item.id === id);
+    if (row) Object.assign(row, patch);
+    return Promise.resolve();
+  }
+  jointStudiesForUser(userId: number, limit = 6) {
+    return Promise.resolve(
+      this.joint.filter((row) => row.user_id === userId).slice(0, limit),
+    );
   }
 }
 
@@ -968,6 +1022,100 @@ Deno.test("shaxsiy /start: ism → telefon (ixtiyoriy) → rasmli qoidalar, bir 
   tg.photos.length = 0;
   await startRegistration(privateCtx("/start", null));
   assertEquals(tg.photos.length, 0);
+});
+
+Deno.test("birgalikda o'qish: 80 daqiqalik skrinshot tasdiqlanadi, ikki o'quvchi ball oladi", async () => {
+  Deno.env.set("AI_API_KEY", "test-key");
+  Deno.env.set("AI_PROVIDER", "gemini");
+  globalThis.fetch = ((_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      systemInstruction?: { parts?: { text?: string }[] };
+    };
+    const system = body.systemInstruction?.parts?.[0]?.text ?? "";
+    const text = system.includes("nazoratchisisan")
+      ? JSON.stringify({
+        duration_minutes: 80,
+        participants: ["Aziza", "Vali"],
+        participants_count: 2,
+        platform: "Telegram",
+        evidence: "Yuqorida 01:20:00",
+        legibility: 0.95,
+        confidence: 0.95,
+        suspicious: false,
+      })
+      : JSON.stringify({ score: 8, feedback: "Yaxshi", confidence: 0.9, done: true });
+    return Promise.resolve(
+      new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text }] }, finishReason: "STOP" }],
+      })),
+    );
+  }) as typeof fetch;
+
+  try {
+    const { db, tg, settings } = setup();
+    const aziza = await db.createUser({
+      tg_id: 800,
+      full_name: "Aziza",
+      username: "aziza",
+      role: "student",
+    });
+    await db.createUser({
+      tg_id: 801,
+      full_name: "Vali",
+      username: "vali",
+      role: "student",
+    });
+
+    const privateCtx = (
+      message: Partial<TgMessage>,
+      state: string | null,
+    ): AppContext => {
+      const user = db.users.find((u) => u.tg_id === 800) ?? null;
+      const msg = {
+        message_id: ++messageSeq,
+        date: 0,
+        chat: { id: 800, type: "private" },
+        from: { id: 800, first_name: "Aziza", is_bot: false },
+        ...message,
+      } as TgMessage;
+      return {
+        tg: tg as never,
+        db: db as never,
+        settings,
+        update: { update_id: 1, message: msg },
+        sender: { id: 800, first_name: "Aziza", is_bot: false },
+        chatId: 800,
+        threadId: null,
+        message: msg,
+        user,
+        isGroup: false,
+        isChannel: false,
+        isTeacher: false,
+        isAdmin: false,
+        state,
+        data: {},
+      } as unknown as AppContext;
+    };
+
+    await handlePrivate(privateCtx({ text: "/birgalikda" }, null));
+    assertStringIncludes(tg.dms(800).at(-1)?.text ?? "", "kamida");
+
+    await handlePrivate(privateCtx({
+      caption: "@vali 01:20:00",
+      photo: [{ file_id: "photo1", file_unique_id: "uniq1", file_size: 1000 }],
+    }, "joint_study"));
+
+    assertEquals(db.joint.length, 1);
+    assertEquals(db.joint[0].status, "verified");
+    assertEquals(db.joint[0].duration_minutes, 80);
+    assertEquals(db.joint[0].user_id, aziza.id);
+    assertEquals(db.joint[0].partner_user_id, db.users.find((u) => u.tg_id === 801)?.id);
+    assertEquals(db.points.filter((p) => p.points === 3).length, 2);
+    assertStringIncludes(tg.dms(800).at(-1)?.text ?? "", "tasdiqlandi");
+    assertStringIncludes(tg.dms(801).at(-1)?.text ?? "", "Aziza");
+  } finally {
+    restoreAi();
+  }
 });
 
 Deno.test("nomi noma'lum bo'lim ustoz vazifasini olgach vazifa bo'limi bo'ladi, o'quvchi javobi qabul qilinadi", async () => {

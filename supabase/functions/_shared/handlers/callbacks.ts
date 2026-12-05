@@ -8,6 +8,7 @@ import { panelSection, startSettingEdit } from "./panel.ts";
 import { applyTeacherGrade, sendToStudent } from "./submissions.ts";
 import { tourStep } from "./tour.ts";
 import { sendDailyTask } from "./private.ts";
+import { reviewJointStudy } from "./jointStudy.ts";
 import { REACTION } from "../telegram.ts";
 import { topicTypeLabel } from "../logic/routing.ts";
 import type { SubmissionRow, TgReplyMarkup } from "../types.ts";
@@ -257,6 +258,14 @@ export async function handleCallback(ctx: AppContext): Promise<void> {
         await editOrSend(ctx, T.dmReadOk);
         toast = "Rahmat!";
       }
+    } else if (head === "jg") {
+      if (!ctx.isTeacher && !ctx.isAdmin) throw new Error(T.onlyStaff);
+      const sessionId = Number(parts[1]);
+      if (!Number.isFinite(sessionId)) throw new Error(T.jointReviewMissing);
+      const approve = parts[2] === "ok";
+      const message = await reviewJointStudy(ctx, sessionId, approve, ctx.sender.id);
+      toast = approve ? "Tasdiqlandi" : "Rad etildi";
+      await editOrSend(ctx, message);
     } else if (head === "lb") {
       const period = parts[1] === "week" ? "week" : parts[1] === "month" ? "month" : "all";
       const since = period === "week"

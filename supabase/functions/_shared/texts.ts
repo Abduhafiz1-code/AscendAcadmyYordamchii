@@ -15,6 +15,7 @@ export const BTN = {
   register: "📝 Ro'yxatdan o'tish",
   feedback: "💬 Fikr bildirish",
   topics: "🧩 Bo'limlar",
+  joint: "👥 Birgalikda o'qish",
 } as const;
 
 export const T = {
@@ -94,6 +95,8 @@ export const T = {
     "🎯 /vazifa — botdan qo'shimcha mashq\n" +
     "💬 /fikr — bot haqida fikr yoki taklif yozish\n" +
     "📖 /qoidalar — qoidalarni qayta ko'rish\n" +
+    "👥 /birgalikda — birgalikda o'qishni skrinshot bilan tasdiqlash\n" +
+    "📜 /birgalikda_tarix — birgalikda o'qilgan darslar tarixi\n" +
     "❓ /savol &lt;savol&gt; — AI ustozga savol\n" +
     "🆔 /id — Telegram ID ingiz",
 
@@ -114,6 +117,7 @@ export const T = {
     "/oquvchilar · /reyting — reyting\n\n" +
     "<b>Shaxsiy chatda:</b>\n" +
     "/panel — statistika, navbat, bo'limlar, fikrlar\n" +
+    "/birgalikda — birgalikda o'qish skrinshotlarini tekshirish\n" +
     "/bolimlar — guruh bo'limlari ro'yxati\n\n" +
     "Vazifa berish: kerakli <b>yo'nalish bo'limiga</b> oddiy xabar yozing (matn, rasm, ovoz, fayl) — " +
     "bot uni kunlik vazifa deb qabul qiladi va 👌 reaksiya qo'yadi. Javob yozish shart emas.\n" +
@@ -358,6 +362,11 @@ export const T = {
     "🎚 AI ishonch chegarasi: <b>{{aiConf}}%</b> (past bo'lsa ustoz tekshiradi)\n" +
     "✍️ Qo'lyozma ishonch chegarasi: <b>{{legibility}}%</b>\n" +
     "🎤 Ovoz ishonch chegarasi: <b>{{audioConf}}%</b>\n" +
+    "👥 Birgalikda o'qish: <b>{{jointState}}</b>\n" +
+    "👥 Birgalikda o'qish balli: <b>+{{jointPoints}}</b>\n" +
+    "⏱ Minimal birgalikda davomiylik: <b>{{jointMin}} daqiqa</b>\n" +
+    "📅 Kunlik birgalikda urinish: <b>{{jointLimit}}</b> ta\n" +
+    "🎚 Birgalikda ishonch chegarasi: <b>{{jointConf}}%</b>\n" +
     "🕐 Vaqt mintaqasi: {{tz}}",
   askValue: "Yangi qiymatni yuboring (/bekor — bekor qilish):",
   valueSaved: "✅ Saqlandi.",
@@ -457,6 +466,86 @@ export const T = {
   dmClosedStaff:
     "ℹ️ <b>{{name}}</b> botga yozmagan (yoki botni bloklagan) — natija yetkazilmadi. " +
     "O'quvchi botga bir marta /start bosishi kerak.",
+
+  // --- birgalikda o'qish ---
+  jointAsk:
+    "👥 <b>Birgalikda o'qish</b>\n\n" +
+    "Onlayn (Telegram, Zoom, Google Meet, Discord...) birga dars qilganingizni " +
+    "<b>skrinshot</b> bilan yuboring. Skrinshotda dars davomiyligi aniq ko'rinishi shart.\n\n" +
+    "• Kamida <b>{{min}} daqiqa</b> ({{minHours}} soat) birga o'qilgan bo'lishi kerak\n" +
+    "• Skrinshotda kamida <b>2 ishtirokchi</b> ko'rinsin\n" +
+    "• Izohda hamkorning @username ini yozsangiz, unga ham ball beriladi\n" +
+    "• Bitta skrinshot faqat bir marta ishlatiladi\n\n" +
+    "🎁 Tasdiqlangan dars uchun: <b>+{{points}} ball</b>\n" +
+    "📅 Bugun qolgan urinish: <b>{{left}}</b> ta\n\n" +
+    "📸 Skrinshotni shu chatga yuboring (/bekor — bekor qilish).",
+  jointNeedPhoto:
+    "🖼 Iltimos, dars davomiyligi ko'rinadigan <b>skrinshotni rasm</b> qilib yuboring. " +
+    "Matn yoki boshqa fayl qabul qilinmaydi.",
+  jointPhotoHint:
+    "Birgalikda o'qishni tasdiqlash uchun /birgalikda buyrug'ini bosing — keyin skrinshot yuboring.",
+  jointTooShort:
+    "⌛ <b>Davomiylik kamlik qildi.</b>\n\nSkrinshotda <b>{{duration}}</b> ko'rinadi, " +
+    "talab — kamida <b>{{min}} daqiqa</b>.\n\nYana birgalikda o'qib, yangi skrinshot yuboring.",
+  jointNoDuration:
+    "🤔 Skrinshotda dars davomiyligi ko'rinmadi. Davomiylik yozuvi " +
+    "(masalan <code>01:12:30</code> yoki «72 daqiqa») ko'rinadigan skrinshot yuboring.",
+  jointAlone:
+    "👤 Skrinshotda kamida <b>2 ishtirokchi</b> ko'rinishi kerak — birgalikda o'qilgani tasdiqlanmadi.",
+  jointUnclear:
+    "🖼 Skrinshot aniq o'qilmadi. Davomiylik va ishtirokchilar ko'rinadigan, sifatli skrinshot yuboring.",
+  jointManual:
+    "📬 <b>Skrinshot qabul qilindi.</b>\n\nAI aniq tasdiqlay olmadi — ustoz qo'lda tekshiradi. " +
+    "Natija shu yerga keladi.",
+  jointVerified:
+    "✅ <b>Birgalikda o'qish tasdiqlandi!</b>\n\n" +
+    "⏱ Davomiylik: <b>{{duration}}</b>\n" +
+    "👥 Ishtirokchilar: <b>{{participants}}</b>\n" +
+    "🌐 Platforma: {{platform}}\n" +
+    "👤 Hamkor: {{partner}}\n\n" +
+    "🎁 <b>+{{points}} ball</b> qo'shildi.",
+  jointPartner:
+    "👥 <b>{{name}}</b> siz bilan birgalikda o'qiganini tasdiqladi.\n\n" +
+    "⏱ {{duration}} · 🎁 <b>+{{points}} ball</b>",
+  jointDuplicate:
+    "♻️ Bu skrinshot avval yuborilgan. Yangi darsdan yangi skrinshot yuboring.",
+  jointLimit:
+    "📅 Bugun uchun birgalikda o'qish urinishlari tugadi ({{limit}} ta). Ertaga davom eting.",
+  jointDisabled: "Hozircha birgalikda o'qish funksiyasi o'chirilgan. Ustozga murojaat qiling.",
+  jointFailed:
+    "⚠️ Skrinshotni qayta ishlashda xatolik bo'ldi. Birozdan so'ng qayta yuboring.",
+  jointDownloadFailed:
+    "📦 Skrinshotni yuklab bo'lmadi. Kichikroq yoki siqilgan rasm yuboring.",
+  jointHistoryTitleEmpty: "👥 <b>Birgalikda o'qish</b>",
+  jointHistoryTitle:
+    "👥 <b>Birgalikda o'qish</b>\n\n" +
+    "✅ Tasdiqlangan: <b>{{count}}</b> dars · ⏱ <b>{{hours}} soat</b>\n" +
+    "🏅 Jami: <b>{{points}}</b> ball\n\n{{list}}",
+  jointHistoryEmpty: "Hali birgalikda o'qish qayd etilmagan. /birgalikda bilan boshlang.",
+  jointHistoryLine: "{{icon}} {{date}} · {{duration}} · {{platform}} · {{status}}",
+  jointStatusVerified: "tasdiqlangan",
+  jointStatusRejected: "rad etilgan",
+  jointStatusManual: "ustoz tekshirmoqda",
+  jointStatusPending: "kutilmoqda",
+  jointStaffAsk:
+    "👥 <b>Birgalikda o'qish — qo'lda tekshirish</b>\n\n" +
+    "👤 {{name}}\n⏱ {{duration}}\n👥 Ishtirokchilar: {{participants}}\n📝 {{note}}",
+  jointApproved:
+    "✅ <b>Birgalikda o'qish tasdiqlandi</b>\n\n⏱ {{duration}}\n🎁 <b>+{{points}} ball</b>",
+  jointRejected:
+    "❌ <b>Birgalikda o'qish tasdiqlanmadi</b>\n\n{{reason}}\n\n" +
+    "Talab: kamida <b>{{min}} daqiqa</b> birga o'qish va skrinshotda <b>2 ishtirokchi</b>.",
+  jointReviewApproved: "✅ #{{id}} tasdiqlandi · +{{points}} ball.",
+  jointReviewRejected: "❌ #{{id}} rad etildi.",
+  jointReviewDone: "Bu skrinshot allaqachon ko'rib chiqilgan.",
+  jointReviewMissing: "Birgalikda o'qish yozuvi topilmadi.",
+  jointPanelTitle:
+    "👥 <b>Birgalikda o'qish</b>\n\n" +
+    "📅 Oxirgi 7 kun: <b>{{sessions}}</b> dars · <b>{{hours}} soat</b>\n" +
+    "👥 Qatnashgan o'quvchilar: <b>{{students}}</b>\n" +
+    "⏳ Qo'lda tekshirish: <b>{{pending}}</b>\n\n{{list}}",
+  jointPanelEmpty: "Hali birgalikda o'qish qayd etilmagan.",
+  jointPanelLine: "{{icon}} {{name}} · {{duration}} · {{date}} · {{status}}",
 
   // --- /health ---
   healthTitle: "🩺 <b>Bot sog'ligi</b>",

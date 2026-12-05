@@ -1,5 +1,6 @@
 import { type AppContext, clearState, reply, setState, stateData } from "../context.ts";
 import { esc, fmtPoints, truncate } from "../logic/format.ts";
+import { formatDuration, formatHours } from "../logic/jointStudy.ts";
 import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
 import { panelKeyboard, settingsKeyboard, topicsListKeyboard } from "../ui.ts";
 import { fmtDateTime } from "../logic/format.ts";
@@ -236,6 +237,52 @@ export async function panelSection(
     };
   }
 
+  if (section === "joint") {
+    const since = new Date(Date.now() - 7 * 86_400_000);
+    const [pending, stats, recent] = await Promise.all([
+      ctx.db.pendingJointStudies(6),
+      ctx.db.jointStudyStats(since),
+      ctx.db.recentJointStudies(since, 8),
+    ]);
+    const statusIcon: Record<string, string> = {
+      verified: "✅",
+      rejected: "❌",
+      manual: "⏳",
+      pending: "⏳",
+    };
+    const list: string[] = [];
+    for (const row of recent) {
+      const student = await ctx.db.userById(row.user_id);
+      list.push(fill(T.jointPanelLine, {
+        icon: statusIcon[row.status] ?? "•",
+        name: esc(truncate(student?.full_name ?? "O'quvchi", 28)),
+        duration: row.duration_minutes ? formatDuration(Number(row.duration_minutes)) : "—",
+        date: fmtDateTime(row.created_at, ctx.settings.tz),
+        status: row.status === "verified"
+          ? T.jointStatusVerified
+          : row.status === "rejected"
+          ? T.jointStatusRejected
+          : T.jointStatusManual,
+      }));
+    }
+    const text = fill(T.jointPanelTitle, {
+      sessions: stats.sessions,
+      hours: formatHours(stats.minutes),
+      students: stats.students,
+      pending: pending.length,
+      list: list.length > 0 ? list.join("\n") : T.jointPanelEmpty,
+    });
+    const rows: { text: string; callback_data: string }[][] = [];
+    for (const item of pending) {
+      rows.push([
+        { text: `✅ #${item.id} tasdiq`, callback_data: `jg:${item.id}:ok` },
+        { text: `❌ #${item.id} rad`, callback_data: `jg:${item.id}:no` },
+      ]);
+    }
+    rows.push([{ text: "⬅️ Panel", callback_data: "p:root" }]);
+    return { text, markup: { inline_keyboard: rows } };
+  }
+
   if (section === "feedback") {
     const items = await ctx.db.recentFeedback(8);
     if (items.length === 0) return { text: T.feedbackEmpty, markup: panelKeyboard(ctx.isAdmin) };
@@ -292,6 +339,11 @@ export async function panelSection(
         aiConf: Math.round(Number(settings.ai_min_confidence ?? 0.55) * 100),
         legibility: Math.round(Number(settings.min_legibility ?? 0.55) * 100),
         audioConf: Math.round(Number(settings.min_audio_confidence ?? 0.5) * 100),
+        jointState: settings.joint_study_enabled ? "✅ yoqilgan" : "⛔️ o'chirilgan",
+        jointPoints: fmtPoints(settings.joint_study_points),
+        jointMin: settings.joint_study_min_minutes,
+        jointLimit: settings.joint_study_max_per_day,
+        jointConf: Math.round(Number(settings.joint_study_min_confidence ?? 0.6) * 100),
         tz: esc(settings.tz),
       }),
       markup: settingsKeyboard(),
@@ -386,6 +438,35 @@ const SETTING_FIELDS: Record<
       return Number.isFinite(value) && value >= 0 && value <= 100 ? value / 100 : null;
     },
   },
+  jointpoints: {
+    label: "Birgalikda o'qish balli",
+    parse: (raw) => {
+      const value = Number(raw.replace(",", "."));
+      return Number.isFinite(value) && value >= 0 && value <= 50 ? value : null;
+    },
+  },
+  jointmin: {
+    label: "Birgalikda minimal davomiylik (daqiqa)",
+    parse: (raw) => {
+      const value = Number(raw);
+      // Talab: birgalikda o'qish kamida 1 soat.
+      return Number.isInteger(value) && value >= 60 && value <= 600 ? value : null;
+    },
+  },
+  jointlimit: {
+    label: "Birgalikda kunlik urinish",
+    parse: (raw) => {
+      const value = Number(raw);
+      return Number.isInteger(value) && value >= 1 && value <= 20 ? value : null;
+    },
+  },
+  jointconf: {
+    label: "Birgalikda ishonch chegarasi (%)",
+    parse: (raw) => {
+      const value = Number(raw.replace("%", "").replace(",", "."));
+      return Number.isFinite(value) && value >= 0 && value <= 100 ? value / 100 : null;
+    },
+  },
 };
 
 const SETTING_DB_KEY: Record<string, string> = {
@@ -401,12 +482,19 @@ const SETTING_DB_KEY: Record<string, string> = {
   aiconf: "ai_min_confidence",
   legibility: "min_legibility",
   audioconf: "min_audio_confidence",
+  jointpoints: "joint_study_points",
+  jointmin: "joint_study_min_minutes",
+  jointlimit: "joint_study_max_per_day",
+  jointconf: "joint_study_min_confidence",
 };
 
 /** Sozlama qiymatini foydalanuvchiga ko'rinadigan ko'rinishda. */
 function displaySetting(field: string, value: unknown): string {
   if (value === null || value === undefined) return "—";
-  if (field === "aiconf" || field === "legibility" || field === "audioconf") {
+  if (
+    field === "aiconf" || field === "legibility" || field === "audioconf" ||
+    field === "jointconf"
+  ) {
     return `${Math.round(Number(value) * 100)}%`;
   }
   if (typeof value === "boolean") return value ? "yoqilgan" : "o'chirilgan";
@@ -415,14 +503,23 @@ function displaySetting(field: string, value: unknown): string {
 
 export async function startSettingEdit(ctx: AppContext, field: string): Promise<string | null> {
   // Yoqish/o'chirish — holat tugmasi: qiymat so'ramaydi, darhol almashtiriladi.
-  if (field === "ai_toggle" || field === "fallback_toggle") {
+  if (field === "ai_toggle" || field === "fallback_toggle" || field === "joint_toggle") {
     const isAi = field === "ai_toggle";
-    const next = isAi ? !ctx.settings.ai_enabled : !ctx.settings.fallback_ai_enabled;
-    const patch = isAi ? { ai_enabled: next } : { fallback_ai_enabled: next };
+    const isJoint = field === "joint_toggle";
+    const next = isAi
+      ? !ctx.settings.ai_enabled
+      : isJoint
+      ? !ctx.settings.joint_study_enabled
+      : !ctx.settings.fallback_ai_enabled;
+    const patch = isAi
+      ? { ai_enabled: next }
+      : isJoint
+      ? { joint_study_enabled: next }
+      : { fallback_ai_enabled: next };
     await ctx.db.updateSettings(patch);
     ctx.settings = { ...ctx.settings, ...patch };
     return fill(T.valueSavedDetail, {
-      label: isAi ? "AI" : "Zaxira AI",
+      label: isAi ? "AI" : isJoint ? "Birgalikda o'qish" : "Zaxira AI",
       from: displaySetting(field, !next),
       to: displaySetting(field, next),
     });

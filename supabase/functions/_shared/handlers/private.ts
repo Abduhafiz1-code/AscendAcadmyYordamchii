@@ -37,6 +37,11 @@ import {
 } from "./panel.ts";
 import { handleSubmission } from "./submissions.ts";
 import { sendHealth } from "./health.ts";
+import {
+  handleJointStudyMessage,
+  renderJointHistory,
+  startJointStudy,
+} from "./jointStudy.ts";
 
 export async function sendDailyTask(ctx: AppContext, user: UserRow): Promise<void> {
   const teacherTask = await ctx.db.answerableTask(user.id, ["personal", "class", "self_study"]);
@@ -318,6 +323,19 @@ async function handlePrivateCommand(
     await reply(ctx, T.feedbackAsk);
     return true;
   }
+  if (text === BTN.joint || isCommand(text, "/birgalikda")) {
+    if (ctx.isTeacher || ctx.isAdmin) {
+      const { text: body, markup } = await panelSection(ctx, "joint");
+      await reply(ctx, body, { markup });
+      return true;
+    }
+    await startJointStudy(ctx, user);
+    return true;
+  }
+  if (isCommand(text, "/birgalikda_tarix")) {
+    await reply(ctx, await renderJointHistory(ctx, user));
+    return true;
+  }
   if (isCommand(text, "/qoidalar") || isCommand(text, "/rules")) {
     await startTour(ctx);
     return true;
@@ -403,6 +421,25 @@ export async function handlePrivate(ctx: AppContext): Promise<void> {
   }
 
   if (await handleRegistration(ctx)) return;
+
+  if (ctx.state === "joint_study") {
+    if (isCommand(text, "/bekor") || text === BTN.cancel) {
+      await clearState(ctx);
+      await reply(ctx, T.cancelled, { markup: mainMenu(ctx.isTeacher) });
+      return;
+    }
+    if (ctx.message?.photo || ctx.message?.document) {
+      await handleJointStudyMessage(ctx, user);
+      return;
+    }
+    if (text.startsWith("/")) {
+      // Boshqa buyruq — holatni tozalab, odatdagi buyruq ishlanadi.
+      await clearState(ctx);
+    } else {
+      await reply(ctx, T.jointNeedPhoto);
+      return;
+    }
+  }
 
   if (ctx.state === "invite_code") {
     await clearState(ctx);
@@ -554,7 +591,9 @@ export async function handlePrivate(ctx: AppContext): Promise<void> {
       return;
     }
     if (ctx.message && (ctx.message.photo || ctx.message.voice || ctx.message.document)) {
-      await reply(ctx, T.useTopic, { markup: mainMenu(ctx.isTeacher) });
+      await reply(ctx, ctx.message.photo ? T.jointPhotoHint : T.useTopic, {
+        markup: mainMenu(ctx.isTeacher),
+      });
       return;
     }
     await reply(ctx, T.menu, { markup: mainMenu(ctx.isTeacher) });

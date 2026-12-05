@@ -8,6 +8,7 @@ export function mainMenu(isStaff: boolean): TgReplyMarkup {
     [{ text: BTN.daily }, { text: BTN.rating }],
     [{ text: BTN.question }, { text: BTN.feedback }],
   ];
+  rows.push([{ text: BTN.joint }]);
   if (isStaff) rows.push([{ text: BTN.panel }]);
   return replyKeyboard(rows);
 }
@@ -20,6 +21,7 @@ export function registerKeyboard(): TgReplyMarkup {
 export function startKeyboard(): TgReplyMarkup {
   return replyKeyboard([
     [{ text: BTN.daily }, { text: BTN.rating }],
+    [{ text: BTN.joint }],
     [{ text: BTN.howto }],
   ]);
 }
@@ -107,6 +109,7 @@ export function pendingKeyboard(userId: number): TgReplyMarkup {
 export function panelKeyboard(isAdmin = false): TgReplyMarkup {
   const rows: { text: string; callback_data: string }[][] = [
     [{ text: "⏳ Tekshirish navbati", callback_data: "p:queue" }],
+    [{ text: "👥 Birgalikda o'qish", callback_data: "p:joint" }],
     [{ text: "👥 Yangi so'rovlar", callback_data: "p:pending" }],
     [{ text: "🎓 O'quvchilar", callback_data: "p:students" }],
     [{ text: "📚 Vazifalar", callback_data: "p:tasks" }],
@@ -144,6 +147,11 @@ export function settingsKeyboard(): TgReplyMarkup {
     [{ text: "🎚 AI ishonch chegarasi (%)", callback_data: "s:aiconf" }],
     [{ text: "✍️ Qo'lyozma ishonch chegarasi (%)", callback_data: "s:legibility" }],
     [{ text: "🎤 Ovoz ishonch chegarasi (%)", callback_data: "s:audioconf" }],
+    [{ text: "👥 Birgalikda o'qish balli", callback_data: "s:jointpoints" }],
+    [{ text: "⏱ Birgalikda minimal davomiylik (daqiqa)", callback_data: "s:jointmin" }],
+    [{ text: "📅 Birgalikda kunlik urinish", callback_data: "s:jointlimit" }],
+    [{ text: "🎚 Birgalikda ishonch chegarasi (%)", callback_data: "s:jointconf" }],
+    [{ text: "👥 Birgalikda o'qishni yoqish / o'chirish", callback_data: "s:joint_toggle" }],
     [{ text: "⬅️ Panel", callback_data: "p:root" }],
   ]);
 }
@@ -190,6 +198,14 @@ export function taskKeyboard(taskId: number): TgReplyMarkup {
   return inline([[
     { text: "🔒 Yopish", callback_data: `t:close:${taskId}` },
     { text: "🗑 O'chirish", callback_data: `t:del:${taskId}` },
+  ]]);
+}
+
+/** Birgalikda o'qish skrinshotini qo'lda tasdiqlash. */
+export function jointReviewKeyboard(sessionId: number): TgReplyMarkup {
+  return inline([[
+    { text: "✅ Tasdiqlash", callback_data: `jg:${sessionId}:ok` },
+    { text: "❌ Rad etish", callback_data: `jg:${sessionId}:no` },
   ]]);
 }
 

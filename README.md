@@ -20,6 +20,21 @@ Server kerak emas.
 6. Har yakshanba 20:00 (Toshkent) **haftalik reyting rasmi** reyting bo'limiga (yoki General ga) yuboriladi.
    Kun oxirida bugun topshirganlarga qo'shimcha vazifa taklif qilinadi.
 
+## 👥 Birgalikda o'qish (skrinshot bilan isbot)
+
+O'quvchilar Telegram, Zoom, Google Meet yoki boshqa saytda **birgalikda onlayn dars** qilishadi. Buni isbotlash uchun o'quvchi skrinshot yuboradi — bot rasmda dars davomiyligini o'qiydi va tekshiradi.
+
+1. O'quvchi shaxsiy chatda **«👥 Birgalikda o'qish»** tugmasini yoki `/birgalikda` buyrug'ini bosadi.
+2. Skrinshotni yuboradi. Izohga hamkorning `@username` ini yozsa, hamkor ham ball oladi.
+3. AI skrinshotdan **davomiylik, ishtirokchilar, platforma** va ishonchsizlik belgilarini o'qiydi.
+4. Talablar: **kamida 60 daqiqa** (1 soat) va skrinshotda **kamida 2 ishtirokchi**. Davomiylik ko'rinmasa yoki kam bo'lsa — rad etiladi va qayta yuborish so'raladi.
+5. Tasdiqlansa ikkala ishtirokchiga `joint_study_points` (standart **+3**) ball yoziladi, natija va tarix shaxsiy chatga keladi.
+6. AI aniq o'qiy olmasa yoki shubhali belgi bo'lsa — skrinshot ustozlarga **✅ Tasdiqlash / ❌ Rad etish** tugmalari bilan ketadi (panel → «👥 Birgalikda o'qish»).
+
+Qo'shimcha himoya: bitta skrinshot faqat bir marta ishlatiladi (`file_unique_id` unikal), kunlik urinish limiti bor (standart 3 ta), davomiylik 24 soatdan katta bo'lsa shubhali hisoblanadi. Tarix: `/birgalikda_tarix`.
+
+Sozlamalar panelda: ball, minimal davomiylik (60 dan past qilib bo'lmaydi), kunlik urinish, ishonch chegarasi va funksiyani yoqish/o'chirish.
+
 ## Bo'limlar o'zgarsa ham moslashadi
 
 Kodda hech qanday bo'lim ID si yoki nomi qotirilmagan. Bot bo'limni birinchi xabaridan taniydi va nomidan turini taxmin qiladi:
@@ -77,7 +92,7 @@ Keyin:
 
 ## Buyruqlar
 
-**O'quvchi:** `/start` `/natijam` `/vazifalarim` `/reyting` `/hafta` `/vazifa` `/fikr` `/qoidalar` `/savol` `/yordam`
+**O'quvchi:** `/start` `/natijam` `/vazifalarim` `/reyting` `/hafta` `/vazifa` `/birgalikda` `/birgalikda_tarix` `/fikr` `/qoidalar` `/savol` `/yordam`
 **Ustoz (guruhda):** `/vazifalar` `/navbat` `/stat` `/bolimlar` `/profil [ism]` `/bolim` `/yonalish` `/vazifa matn` `/oquvchilar` `/bahola 8` `/muddat 3` `/yopish` `/ochirish` `/reyting`
 **Admin (guruhda):** `/ball @nik 5` — o'quvchi ballini qo'shadi yoki ayiradi (`-5`)
 **Ustoz (shaxsiy):** `/panel` `/bolimlar` `/ustoz_taklif` `/elon matn`
@@ -125,16 +140,18 @@ O'quvchi `/fikr` yoki «💬 Fikr bildirish» bilan yozadi → `feedback` jadval
 ## Testlar
 
 ```bash
-npm test      # 64 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari
+npm test      # 76 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari, birgalikda o'qish qoidalari
 npm run check # tip tekshiruvi
 ```
+
+`supabase/tests/joint_test.ts` birgalikda o'qish qoidalarini tekshiradi: `01:23:45` / «1 soat 20 daqiqa» kabi davomiyliklar, davomiylik ko'rinmasa 0, 2 dan kam ishtirokchi, xira rasm, shubhali/past ishonchli skrinshot ustozga ketishi, `@username` hamkorni ajratish va ball chegaralari.
 
 `supabase/tests/reliability_test.ts` alohida tekshiradi: uzun xabarni bo'laklash va HTML zaxirasi, `REQUIRED_SCHEMA` ning migrationlarda to'liq e'lon qilinganligi, muddat formatlari («soat 20:00 gacha», «juma kuni soat 18:00», «kechgacha», «5-dekabrgacha», «kuniga 5 ta gap» — muddat emas), AI zaxirasi va circuit breaker, qo'lyozma/ovoz ishonch chegaralari, update urinishlari (3 marta → `failed`) va guruh chat_id migratsiyasi.
 
 ## Muammolarni topish
 
 1. **Loglar:** Supabase Dashboard → Edge Functions → `telegram` (yoki `worker`) → Logs. Har bir update o'z `update_id` si bilan yoziladi. Muhim xatolar (baza, AI, fayl) adminlarga Telegramda ham boradi — bir xil xato 10 daqiqada bir martadan ko'p yuborilmaydi.
-2. **Migratsiyalar:** `npx supabase db push`. Kerakli ustunlar: `processed_updates.status/claimed_at/attempts/failed_at/last_error`, `submissions.transcript/ai_provider/attempts/ai_retry_at`, `app_settings.min_legibility/min_audio_confidence/max_resubmit_attempts/fallback_ai_enabled` (`20261205000000_*` va `20261205000100_*`). Eng oson yo'l — `/health` yoki `npx deno run --allow-env --allow-net scripts/schema_check.ts`.
+2. **Migratsiyalar:** `npx supabase db push`. Kerakli ustunlar: `processed_updates.status/claimed_at/attempts/failed_at/last_error`, `submissions.transcript/ai_provider/attempts/ai_retry_at`, `app_settings.min_legibility/min_audio_confidence/max_resubmit_attempts/fallback_ai_enabled/joint_study_*` (`20261205000000_*`, `20261205000100_*`, `20261205000200_*`) va `joint_study_sessions` jadvali. Eng oson yo'l — `/health` yoki `npx deno run --allow-env --allow-net scripts/schema_check.ts`.
 3. **Secretlar:** `npx supabase secrets list`. Kerak: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `AI_API_KEY`, `GROQ_API_KEY`, `ADMIN_TELEGRAM_IDS`, `WORKER_SECRET`.
 4. **Webhook:** `bash scripts/setup_bot.sh` yoki `curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"` — `last_error_message` ni ko'ring.
 5. **Bot guruhda:** bot admin bo'lsin; BotFather → Bot Settings → **Group Privacy → Turn off**; botni guruhdan chiqarib qayta qo'shing.
@@ -143,7 +160,8 @@ npm run check # tip tekshiruvi
 8. **Sozlama saqlanmayapti:** panel «⚠️ Saqlanmadi: ...» bilan sababni ko'rsatadi — odatda migration qo'llanmagan yoki `app_settings` qatori yo'q.
 9. **Javob yo'qolmayapti:** update ikki bosqichda belgilanadi (`processing` → `done`). Funksiya yiqilsa belgi o'chiriladi; Telegram qayta yuborganda update qayta ishlanadi (3 daqiqadan oshgan `processing` eskirgan hisoblanadi), ko'pi bilan 3 marta — keyin `failed` bo'lib adminga xabar boradi.
 10. **`/health` (admin):** baza sxemasi (`REQUIRED_SCHEMA` jonli bazada `select ... limit 0` bilan), secret'lar (faqat bor/yo'q), webhook URL va `last_error_message`, Gemini/Groq kaliti va model nomi (javob vaqti bilan), oxirgi 24 soatdagi update'lar va har bir guruhda bot adminligi. «Bazada yetishmayapti: ...» chiqsa — `supabase db push`.
-11. **Kod ↔ baza nomuvofiqligi:** `npm test` dagi sxema testi va `scripts/schema_check.ts` migrationlar bilan kodni solishtiradi; deploy skripti shu tekshiruvdan o'tmasa to'xtaydi.
+11. **Birgalikda o'qish ishlamayapti:** `/health` yoki `scripts/schema_check.ts` `joint_study_sessions` va `app_settings.joint_study_*` ustunlarini ko'rsatsin — aks holda `supabase db push`. Skrinshotda davomiylik ko'rinmasa AI uni tasdiqlamaydi; ustoz panelda qo'lda tasdiqlashi mumkin. `point_events` dagi `joint_study` turi ham yangi migration bilan qo'shiladi.
+12. **Kod ↔ baza nomuvofiqligi:** `npm test` dagi sxema testi va `scripts/schema_check.ts` migrationlar bilan kodni solishtiradi; deploy skripti shu tekshiruvdan o'tmasa to'xtaydi.
 
 ## Muhim eslatmalar
 

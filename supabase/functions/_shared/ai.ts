@@ -6,6 +6,10 @@ import {
   groqConfig,
   type GroqConfig,
 } from "./env.ts";
+import {
+  type JointReadResult,
+  normalizeJointRead,
+} from "./logic/jointStudy.ts";
 import { clampScore } from "./logic/points.ts";
 import type { TaskRow } from "./types.ts";
 
@@ -779,6 +783,69 @@ export async function readHandwriting(input: {
     provider,
     model,
   };
+}
+
+// ------------------------------------------------- birgalikda o'qishni tekshirish
+const JOINT_SYSTEM = `Sen "Ascend Academy" o'quv markazining nazoratchisisan.
+O'quvchi onlayn darsni (Telegram, Zoom, Google Meet, Discord va h.k.) birgalikda o'tganini skrinshot bilan isbotlaydi.
+Vazifa: skrinshotdagi dalillarni o'qib, JSON qaytarish.
+
+Nimalarni aniqlaysan:
+- duration_minutes — skrinshotda ko'ringan qo'ng'iroq/dars davomiyligi DAQIQADA.
+  "01:23:45" → 83, "1:20" → 80, "1 soat 20 daqiqa" → 80, "75 daqiqa" → 75.
+  Davomiylik ko'rinmasa yoki o'qilmasa — 0. Taxmin qilma.
+- participants — skrinshotda ko'ringan ishtirokchilar ismlari (massiv).
+- participants_count — ko'ringan ishtirokchilar soni: video qatorlari, ishtirokchilar ro'yxati yoki qo'ng'iroq ishtirokchilari.
+- platform — Telegram, Zoom, Google Meet, Discord, Skype, boshqa.
+- evidence — davomiylik qayerda ko'ringanini qisqa tasvirlash (masalan "yuqori o'ng burchakda 01:12:04").
+- legibility — 0 dan 1 gacha: davomiylik va ishtirokchilar qanchalik aniq o'qildi.
+- confidence — 0 dan 1 gacha: xulosaga ishonch.
+- suspicious — true, agar montaj/kesish belgisi, nomuvofiq vaqt, faqat chat (qo'ng'iroq emas) yoki boshqa ishonchsizlik bo'lsa.
+
+Qoidalar:
+- Faqat skrinshotda ko'rinadigan narsaga tayan; o'ylab topma.
+- Bitta odamning o'zi yoki faqat chat ko'rinib, dars/qo'ng'iroq ko'rinmasa participants_count ni 1 qil va suspicious = true.
+- Faqat JSON qaytar:
+{"duration_minutes": number, "participants": string[], "participants_count": number, "platform": string, "evidence": string, "legibility": number, "confidence": number, "suspicious": boolean}`;
+
+function jointValidator(raw: string): boolean {
+  const parsed = parseJsonLoose(raw);
+  if (!parsed) return false;
+  return parsed.duration_minutes !== undefined || parsed.duration !== undefined ||
+    Array.isArray(parsed.participants);
+}
+
+/**
+ * Birgalikda o'qish skrinshotini o'qiydi: davomiylik, ishtirokchilar va
+ * ishonchsizlik belgilari. Qaror `logic/jointStudy.ts` da qabul qilinadi.
+ */
+export async function verifyJointStudy(input: {
+  media: { mimeType: string; base64: string }[];
+  caption?: string;
+  settingsModel?: string | null;
+  allowFallback?: boolean;
+}): Promise<JointReadResult> {
+  const parts: AiPart[] = [];
+  if (input.caption?.trim()) {
+    parts.push({ text: `O'quvchi izohi: ${input.caption.trim().slice(0, 500)}` });
+  }
+  parts.push({
+    text:
+      "Quyidagi skrinshot(lar)dan birgalikda o'qish dalillarini o'qi: dars davomiyligi, ishtirokchilar va platforma.",
+  });
+  for (const media of input.media) parts.push({ inline: media });
+
+  const { text, model, provider } = await callAi(JOINT_SYSTEM, parts, {
+    json: true,
+    maxTokens: 900,
+    settingsModel: input.settingsModel,
+    validate: jointValidator,
+    allowFallback: input.allowFallback,
+  });
+
+  const parsed = parseJsonLoose(text);
+  if (!parsed) throw new AiError("Birgalikda o'qish javobini o'qib bo'lmadi");
+  return { ...normalizeJointRead(parsed), provider, model };
 }
 
 export interface ProviderPing {

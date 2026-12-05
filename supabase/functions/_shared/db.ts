@@ -4,6 +4,7 @@ import { env, requireEnv } from "./env.ts";
 import type {
   FeedbackRow,
   InviteRow,
+  JointStudyRow,
   LeaderboardRow,
   Role,
   SettingsRow,
@@ -98,6 +99,50 @@ export interface CreateTaskInput {
   created_by?: number | null;
 }
 
+export type JointStudyPatch = Partial<
+  Pick<
+    JointStudyRow,
+    | "partner_user_id"
+    | "partner_name"
+    | "platform"
+    | "duration_minutes"
+    | "participants"
+    | "participant_names"
+    | "status"
+    | "legibility"
+    | "confidence"
+    | "suspicious"
+    | "ai_note"
+    | "ai_provider"
+    | "ai_model"
+    | "points_awarded"
+    | "partner_points_awarded"
+    | "reviewed_by"
+    | "reviewed_at"
+  >
+>;
+
+export interface CreateJointStudyInput {
+  user_id: number;
+  partner_user_id?: number | null;
+  partner_name?: string | null;
+  chat_id?: number | null;
+  message_id?: number | null;
+  file_id?: string | null;
+  file_unique_id?: string | null;
+  platform?: string | null;
+  duration_minutes?: number | null;
+  participants?: number | null;
+  participant_names?: string[];
+  status?: JointStudyRow["status"];
+  legibility?: number | null;
+  confidence?: number | null;
+  suspicious?: boolean;
+  ai_note?: string | null;
+  ai_provider?: string | null;
+  ai_model?: string | null;
+}
+
 export interface CreateSubmissionInput {
   task_id: number;
   user_id: number;
@@ -114,7 +159,14 @@ export interface CreateSubmissionInput {
 
 export interface PointEventInput {
   user_id: number;
-  kind: "task" | "self_study" | "bot_task" | "penalty" | "adjustment" | "bonus";
+  kind:
+    | "task"
+    | "self_study"
+    | "bot_task"
+    | "joint_study"
+    | "penalty"
+    | "adjustment"
+    | "bonus";
   points: number;
   task_id?: number | null;
   submission_id?: number | null;
@@ -843,6 +895,91 @@ export class Db {
     };
   }
 
+  // ------------------------------------------------------------- joint study
+  async createJointStudy(input: CreateJointStudyInput): Promise<JointStudyRow> {
+    return mustOne(
+      await this.client.from("joint_study_sessions").insert(input).select("*")
+        .single<JointStudyRow>(),
+      "joint study insert",
+    );
+  }
+
+  async jointStudyById(id: number): Promise<JointStudyRow | null> {
+    return unwrapOne(
+      await this.client.from("joint_study_sessions").select("*").eq("id", id)
+        .maybeSingle<JointStudyRow>(),
+      "joint study by id",
+    );
+  }
+
+  /** Bir skrinshot qayta ishlatilmasligi uchun `file_unique_id` bo'yicha qidiruv. */
+  async jointStudyByFileUnique(fileUniqueId: string): Promise<JointStudyRow | null> {
+    return unwrapOne(
+      await this.client.from("joint_study_sessions").select("*").eq("file_unique_id", fileUniqueId)
+        .maybeSingle<JointStudyRow>(),
+      "joint study by file",
+    );
+  }
+
+  async updateJointStudy(id: number, patch: JointStudyPatch): Promise<void> {
+    const { error } = await this.client.from("joint_study_sessions").update(patch).eq("id", id);
+    if (error) throw new Error(`joint study update: ${error.message}`);
+  }
+
+  async jointStudiesForUser(userId: number, limit = 6): Promise<JointStudyRow[]> {
+    return unwrapMany(
+      await this.client.from("joint_study_sessions").select("*").eq("user_id", userId)
+        .order("created_at", { ascending: false }).limit(limit),
+      "joint studies for user",
+    ) as JointStudyRow[];
+  }
+
+  /** Oxirgi 24 soatdagi urinishlar soni (kunlik limit uchun). */
+  async jointStudyCountSince(userId: number, since: Date): Promise<number> {
+    const { count, error } = await this.client.from("joint_study_sessions")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId).gte("created_at", since.toISOString());
+    if (error) throw new Error(`joint study count: ${error.message}`);
+    return count ?? 0;
+  }
+
+  async pendingJointStudies(limit = 6): Promise<JointStudyRow[]> {
+    return unwrapMany(
+      await this.client.from("joint_study_sessions").select("*").in("status", ["manual", "pending"])
+        .order("created_at", { ascending: true }).limit(limit),
+      "pending joint studies",
+    ) as JointStudyRow[];
+  }
+
+  async recentJointStudies(since: Date | null, limit = 8): Promise<JointStudyRow[]> {
+    let query = this.client.from("joint_study_sessions").select("*");
+    if (since) query = query.gte("created_at", since.toISOString());
+    return unwrapMany(
+      await query.order("created_at", { ascending: false }).limit(limit),
+      "recent joint studies",
+    ) as JointStudyRow[];
+  }
+
+  /** Tasdiqlangan darslar bo'yicha qisqa statistika (daqiqa va o'quvchilar). */
+  async jointStudyStats(
+    since: Date,
+  ): Promise<{ sessions: number; minutes: number; students: number }> {
+    const rows = unwrapMany(
+      await this.client.from("joint_study_sessions")
+        .select("user_id, partner_user_id, duration_minutes")
+        .eq("status", "verified").gte("created_at", since.toISOString()),
+      "joint study stats",
+    ) as { user_id: number; partner_user_id: number | null; duration_minutes: number | null }[];
+    const students = new Set<number>();
+    let minutes = 0;
+    for (const row of rows) {
+      minutes += Number(row.duration_minutes ?? 0);
+      students.add(Number(row.user_id));
+      if (row.partner_user_id) students.add(Number(row.partner_user_id));
+    }
+    return { sessions: rows.length, minutes, students: students.size };
+  }
+
   // -------------------------------------------------------------------- points
   async upsertPointEvent(input: PointEventInput): Promise<void> {
     if (input.task_id) {
@@ -1081,6 +1218,11 @@ function normalizeSettings(row: SettingsRow): SettingsRow {
     min_audio_confidence: Number(row.min_audio_confidence ?? 0.5),
     max_resubmit_attempts: Number(row.max_resubmit_attempts ?? 2),
     fallback_ai_enabled: row.fallback_ai_enabled ?? true,
+    joint_study_enabled: row.joint_study_enabled ?? true,
+    joint_study_min_minutes: Number(row.joint_study_min_minutes ?? 60),
+    joint_study_points: Number(row.joint_study_points ?? 3),
+    joint_study_max_per_day: Number(row.joint_study_max_per_day ?? 3),
+    joint_study_min_confidence: Number(row.joint_study_min_confidence ?? 0.6),
   };
 }
 
@@ -1108,6 +1250,11 @@ export function defaultSettings(): SettingsRow {
     min_audio_confidence: 0.5,
     max_resubmit_attempts: 2,
     fallback_ai_enabled: true,
+    joint_study_enabled: true,
+    joint_study_min_minutes: 60,
+    joint_study_points: 3,
+    joint_study_max_per_day: 3,
+    joint_study_min_confidence: 0.6,
     ai_enabled: true,
     ai_model: null,
     last_penalty_day: null,

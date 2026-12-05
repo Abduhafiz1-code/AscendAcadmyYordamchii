@@ -180,6 +180,16 @@ export interface SettingsRow {
   max_resubmit_attempts: number;
   /** Gemini ishlamasa Groq zaxirasiga o'tish. */
   fallback_ai_enabled: boolean;
+  /** Birgalikda o'qish funksiyasi yoqilganmi. */
+  joint_study_enabled: boolean;
+  /** Birgalikda o'qish uchun minimal davomiylik (daqiqa). */
+  joint_study_min_minutes: number;
+  /** Tasdiqlangan birgalikdagi dars uchun ball. */
+  joint_study_points: number;
+  /** Kuniga birgalikda o'qish urinishlari soni. */
+  joint_study_max_per_day: number;
+  /** Skrinshotni avtomatik tasdiqlash uchun minimal AI ishonchi. */
+  joint_study_min_confidence: number;
   ai_enabled: boolean;
   ai_model: string | null;
   last_penalty_day: string | null;
@@ -239,6 +249,36 @@ export interface SubmissionRow {
   reviewed_at: string | null;
   created_at: string;
   graded_at: string | null;
+}
+
+export type JointStudyStatus = "pending" | "verified" | "rejected" | "manual";
+
+/** Birgalikda onlayn o'qish isboti (skrinshot tekshiruvi). */
+export interface JointStudyRow {
+  id: number;
+  user_id: number;
+  partner_user_id: number | null;
+  partner_name: string | null;
+  chat_id: number | null;
+  message_id: number | null;
+  file_id: string | null;
+  file_unique_id: string | null;
+  platform: string | null;
+  duration_minutes: number | null;
+  participants: number | null;
+  participant_names: string[];
+  status: JointStudyStatus;
+  legibility: number | null;
+  confidence: number | null;
+  suspicious: boolean;
+  ai_note: string | null;
+  ai_provider: string | null;
+  ai_model: string | null;
+  points_awarded: number;
+  partner_points_awarded: number;
+  reviewed_by: number | null;
+  reviewed_at: string | null;
+  created_at: string;
 }
 
 export interface LeaderboardRow {
