@@ -54,3 +54,39 @@ export function fmtDate(iso: string | null | undefined, tz = "Asia/Tashkent"): s
 export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
+
+/**
+ * Telegram xabari 4096 belgidan oshmasligi kerak. Uzun matn (AI izohi, ro'yxat)
+ * bo'laklarga bo'linadi: avval qator oxirida, bo'lmasa bo'shliqda kesiladi.
+ */
+export function splitMessage(text: string, limit = 3900): string[] {
+  if (text.length <= limit) return [text];
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf("\n", limit);
+    if (cut < Math.floor(limit * 0.5)) cut = rest.lastIndexOf(" ", limit);
+    if (cut < Math.floor(limit * 0.5)) cut = limit;
+    const part = rest.slice(0, cut).trimEnd();
+    if (part) parts.push(part);
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+/** HTML teglarini olib tashlab, oddiy matnga aylantiradi (parse_mode zaxirasi). */
+export function htmlToPlain(text: string): string {
+  return text
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:b|strong|i|em|u|s|code|pre|blockquote)>/gi, "")
+    .replace(/<(?:b|strong|i|em|u|s|code|pre|blockquote)(?:\s[^>]*)?>/gi, "")
+    .replace(/<a\s[^>]*href="([^"]*)"[^>]*>/gi, "$1 ")
+    .replace(/<\/a>/gi, "")
+    .replace(/<[^>]+>/g, "")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'")
+    .replaceAll("&amp;", "&");
+}

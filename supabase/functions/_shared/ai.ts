@@ -1,10 +1,29 @@
-import { aiAudioConfig, aiConfig, type AiConfig } from "./env.ts";
+import {
+  aiAudioConfig,
+  aiConfig,
+  type AiConfig,
+  fallbackAiEnabled,
+  groqConfig,
+  type GroqConfig,
+} from "./env.ts";
 import { clampScore } from "./logic/points.ts";
 import type { TaskRow } from "./types.ts";
 
 export class AiError extends Error {
-  constructor(public reason: string) {
+  retryable: boolean;
+  /** Kalit/so'rov xatosi — zaxiraga o'tishning ma'nosi yo'q (401/403/400). */
+  fatal: boolean;
+  /** Ikkala provayder ham ishlamadi — javob navbatga qo'yiladi. */
+  allFailed: boolean;
+
+  constructor(
+    public reason: string,
+    options: { retryable?: boolean; fatal?: boolean; allFailed?: boolean } = {},
+  ) {
     super(reason);
+    this.retryable = options.retryable ?? true;
+    this.fatal = options.fatal ?? false;
+    this.allFailed = options.allFailed ?? false;
   }
 }
 
@@ -13,37 +32,115 @@ export interface AiPart {
   inline?: { mimeType: string; base64: string };
 }
 
+export type AiProvider = "gemini" | "groq";
+
 export interface GradeResult {
   score: number;
   feedback: string;
   confidence: number;
   done: boolean;
   model: string;
+  /** Javob bergan provayder (submissions.ai_provider ga yoziladi). */
+  provider: AiProvider;
 }
 
-const REQUEST_TIMEOUT_MS = 90_000;
+/** Har bir AI so'rovi uchun qat'iy taym-aut — cheksiz kutish yo'q. */
+const REQUEST_TIMEOUT_MS = 25_000;
+const MAX_TOKENS_CAP = 16_384;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function requestJson(url: string, init: RequestInit, label: string): Promise<unknown> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (response.ok) return await response.json();
-    const body = await response.text().catch(() => "");
-    if ((response.status === 429 || response.status >= 500) && attempt === 0) {
-      await sleep(1500);
-      continue;
-    }
-    throw new AiError(`${label}: HTTP ${response.status} ${body.slice(0, 300)}`);
-  }
-  throw new AiError(`${label}: urinishlar tugadi`);
+function fromBase64(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
+// ------------------------------------------------------------- circuit breaker
+// Bir provayder ketma-ket 3 marta xato bersa, 5 daqiqa davomida o'tkazib yuboriladi:
+// har so'rov bekorga vaqt yo'qotmaydi.
+const BREAKER_THRESHOLD = 3;
+const BREAKER_MS = 5 * 60_000;
+const breaker = new Map<string, { failures: number; openUntil: number }>();
+
+function breakerOpen(provider: AiProvider): boolean {
+  const state = breaker.get(provider);
+  return Boolean(state && state.openUntil > Date.now());
+}
+
+function recordSuccess(provider: AiProvider): void {
+  breaker.delete(provider);
+}
+
+function recordFailure(provider: AiProvider, reason: string): void {
+  const state = breaker.get(provider) ?? { failures: 0, openUntil: 0 };
+  state.failures += 1;
+  if (state.failures >= BREAKER_THRESHOLD) {
+    state.openUntil = Date.now() + BREAKER_MS;
+    state.failures = 0;
+    console.error(`${provider} 5 daqiqaga to'xtatildi (ketma-ket xatolar): ${reason}`);
+  }
+  breaker.set(provider, state);
+}
+
+/** Test uchun: to'xtatish holatini tozalaydi. */
+export function resetAiBreakers(): void {
+  breaker.clear();
+}
+
+export function providerBlocked(provider: AiProvider): boolean {
+  return breakerOpen(provider);
+}
+
+// ---------------------------------------------------------------- HTTP qatlami
+async function requestJson(
+  url: string,
+  init: RequestInit,
+  label: string,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<unknown> {
+  let lastError: AiError | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (response.ok) return await response.json();
+      const body = await response.text().catch(() => "");
+      const status = response.status;
+      const retryable = status === 408 || status === 429 || status >= 500;
+      const fatal = status === 400 || status === 401 || status === 403;
+      const error = new AiError(`${label}: HTTP ${status} ${body.slice(0, 220)}`, {
+        retryable,
+        fatal,
+      });
+      if (retryable && attempt === 0) {
+        lastError = error;
+        await sleep(1200);
+        continue;
+      }
+      throw error;
+    } catch (error) {
+      if (error instanceof AiError) throw error;
+      // AbortSignal.timeout yoki tarmoq xatosi — bir marta qayta urinamiz.
+      lastError = new AiError(
+        `${label}: ${error instanceof Error ? error.message : "tarmoq xatosi"}`,
+        { retryable: true },
+      );
+      if (attempt === 0) {
+        await sleep(800);
+        continue;
+      }
+    }
+  }
+  throw lastError ?? new AiError(`${label}: urinishlar tugadi`);
+}
+
+// --------------------------------------------------------------------- Gemini
 async function geminiGenerate(
   config: AiConfig,
   system: string,
@@ -83,8 +180,6 @@ async function geminiGenerate(
 
   // Yangi Gemini modellari "o'ylash" (thinking) tokenlarini ham maxOutputTokens ichida
   // sarflaydi: kichik limitda javob matni butunlay bo'sh qaytadi (finishReason MAX_TOKENS).
-  // Shuning uchun zaxira limit kengroq va bo'sh javobda bir marta kattaroq limit bilan
-  // qayta urinamiz.
   let budget = Math.max(maxTokens, 2048);
   for (let attempt = 0; attempt < 2; attempt++) {
     payload.generationConfig.maxOutputTokens = budget;
@@ -99,7 +194,9 @@ async function geminiGenerate(
     ) as GeminiResponse;
 
     if (data.promptFeedback?.blockReason) {
-      throw new AiError(`AI so'rovi bloklandi: ${data.promptFeedback.blockReason}`);
+      throw new AiError(`AI so'rovi bloklandi: ${data.promptFeedback.blockReason}`, {
+        retryable: false,
+      });
     }
     const candidate = data.candidates?.[0];
     // thought: true — modelning ichki fikrlashi, uni javob matniga qo'shmaymiz.
@@ -112,7 +209,7 @@ async function geminiGenerate(
 
     const finish = candidate?.finishReason;
     if (attempt === 0 && (finish === "MAX_TOKENS" || finish === undefined)) {
-      budget = Math.min(Math.max(budget * 2, 4096), 16_384);
+      budget = Math.min(Math.max(budget * 2, 4096), MAX_TOKENS_CAP);
       continue;
     }
     throw new AiError(`AI bo'sh javob qaytardi${finish ? ` (${finish})` : ""}`);
@@ -120,14 +217,20 @@ async function geminiGenerate(
   throw new AiError("AI bo'sh javob qaytardi");
 }
 
-async function openAiGenerate(
-  config: AiConfig,
+// ----------------------------------------------------------------------- Groq
+/**
+ * Groq — OpenAI formatidagi zaxira. Matn va rasmni qabul qiladi; ovoz alohida
+ * transkripsiya endpointida, PDF/video esa zaxiraga umuman yuborilmaydi.
+ */
+async function groqChat(
+  config: GroqConfig,
   system: string,
   parts: AiPart[],
   json: boolean,
   maxTokens: number,
 ): Promise<string> {
   const content: Record<string, unknown>[] = [];
+  let hasImage = false;
   for (const part of parts) {
     if (part.text) {
       content.push({ type: "text", text: part.text });
@@ -135,6 +238,7 @@ async function openAiGenerate(
     }
     if (!part.inline) continue;
     if (part.inline.mimeType.startsWith("image/")) {
+      hasImage = true;
       content.push({
         type: "image_url",
         image_url: { url: `data:${part.inline.mimeType};base64,${part.inline.base64}` },
@@ -142,8 +246,8 @@ async function openAiGenerate(
       continue;
     }
     throw new AiError(
-      "OpenAI-mos rejimda ovoz/video/PDF bilan baholash qo'llab-quvvatlanmaydi. " +
-        "Ovoz va fayllar uchun AI_PROVIDER=gemini ishlating.",
+      `Zaxira AI (Groq) ${part.inline.mimeType} formatini qabul qilmaydi — javob ustozga yuboriladi.`,
+      { retryable: false },
     );
   }
 
@@ -156,7 +260,7 @@ async function openAiGenerate(
         authorization: `Bearer ${config.apiKey}`,
       },
       body: JSON.stringify({
-        model: config.model,
+        model: hasImage ? config.visionModel : config.model,
         messages: [
           { role: "system", content: system },
           { role: "user", content },
@@ -166,37 +270,106 @@ async function openAiGenerate(
         ...(json ? { response_format: { type: "json_object" } } : {}),
       }),
     },
-    "OpenAI-mos API",
+    "Groq",
   ) as { choices?: { message?: { content?: string } }[] };
 
   const text = data.choices?.[0]?.message?.content?.trim() ?? "";
-  if (!text) throw new AiError("AI bo'sh javob qaytardi");
+  if (!text) throw new AiError("Zaxira AI bo'sh javob qaytardi");
   return text;
 }
 
-async function generate(
-  system: string,
-  parts: AiPart[],
-  options: { json?: boolean; maxTokens?: number; settingsModel?: string | null } = {},
-): Promise<{ text: string; model: string }> {
-  const config = aiConfig(options.settingsModel);
-  if (!config) throw new AiError("AI_API_KEY sozlanmagan");
-  const json = options.json ?? false;
-  const maxTokens = options.maxTokens ?? 1000;
-  const text = config.provider === "gemini"
-    ? await geminiGenerate(config, system, parts, json, maxTokens)
-    : await openAiGenerate(config, system, parts, json, maxTokens);
-  return { text, model: config.model };
+// ---------------------------------------------------------------- yagona kirish
+interface CallOptions {
+  json?: boolean;
+  maxTokens?: number;
+  settingsModel?: string | null;
+  /** JSON javobni tekshirish; xato bo'lsa boshqa provayder sinaladi. */
+  validate?: (text: string) => boolean;
+  /** Zaxira provayderga o'tish mumkinmi (sozlamadan). */
+  allowFallback?: boolean;
+}
+
+interface CallResult {
+  text: string;
+  model: string;
+  provider: AiProvider;
+}
+
+async function callAi(system: string, parts: AiPart[], options: CallOptions = {}): Promise<CallResult> {
+  const gemini = aiConfig(options.settingsModel);
+  const groq = groqConfig();
+  const allowFallback = options.allowFallback !== false;
+  const errors: string[] = [];
+  let fatalSeen = false;
+
+  const attempts: { provider: AiProvider; model: string; run: () => Promise<string> }[] = [];
+  if (gemini) {
+    attempts.push({
+      provider: "gemini",
+      model: gemini.model,
+      run: () =>
+        geminiGenerate(gemini, system, parts, options.json ?? false, options.maxTokens ?? 1000),
+    });
+  }
+  if (groq && allowFallback) {
+    attempts.push({
+      provider: "groq",
+      model: groq.model,
+      run: () => groqChat(groq, system, parts, options.json ?? false, options.maxTokens ?? 1000),
+    });
+  }
+  if (attempts.length === 0) {
+    throw new AiError("AI_API_KEY sozlanmagan (na Gemini, na Groq)");
+  }
+
+  for (const attempt of attempts) {
+    if (breakerOpen(attempt.provider)) {
+      errors.push(`${attempt.provider}: vaqtincha to'xtatilgan`);
+      continue;
+    }
+    for (let tryIndex = 0; tryIndex < 2; tryIndex++) {
+      try {
+        const text = await attempt.run();
+        if (!text.trim()) throw new AiError(`${attempt.provider}: bo'sh javob`, { retryable: true });
+        if (options.validate && !options.validate(text)) {
+          throw new AiError(`${attempt.provider}: javob JSON sxemaga mos emas`, {
+            retryable: true,
+          });
+        }
+        recordSuccess(attempt.provider);
+        return { text, model: attempt.model, provider: attempt.provider };
+      } catch (error) {
+        const aiError = error instanceof AiError
+          ? error
+          : new AiError(error instanceof Error ? error.message : String(error));
+        recordFailure(attempt.provider, aiError.reason);
+        if (aiError.fatal) {
+          // Kalit yoki so'rov xatosi: boshqa provayder ham shu tarzda ishlamaydi,
+          // lekin Gemini 400 bersa Groq hali sinalmagan bo'lishi mumkin — faqat
+          // shu provayderdan chiqamiz.
+          fatalSeen = true;
+          errors.push(aiError.reason);
+          break;
+        }
+        if (!aiError.retryable || tryIndex === 1) {
+          errors.push(aiError.reason);
+          break;
+        }
+        await sleep(900);
+      }
+    }
+  }
+
+  const detail = errors.join(" | ").slice(0, 400);
+  throw new AiError(
+    `Ikkala AI ham javob bermadi: ${detail || "sabab noma'lum"}`,
+    { allFailed: !fatalSeen },
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Ovoz transkripsiyasi
 // ---------------------------------------------------------------------------
-
-/**
- * Transkripsiya modeli (gemini-3.5-transcribe) generateContent emas, Interactions API
- * orqali ishlaydi: POST /v1beta/interactions, input ichida inline audio (20 MB gacha).
- */
 const AUDIO_API_ROOT = "https://generativelanguage.googleapis.com/v1beta";
 
 /** Interactions API qabul qiladigan audio MIME turlari. */
@@ -216,6 +389,7 @@ const AUDIO_MIME: Record<string, string> = {
   "audio/flac": "audio/flac",
   "audio/x-flac": "audio/flac",
   "audio/aiff": "audio/aiff",
+  "audio/amr": "audio/amr",
 };
 
 function audioMime(mimeType: string): string {
@@ -229,7 +403,6 @@ const TRANSCRIBE_SYSTEM =
   "Audio ichidagi nutqni aynan eshitilgan tilida, so'zma-so'z matnga ko'chir. " +
   "Tarjima, xulosa yoki javob qo'shma. Tushunarsiz qismlarni taxmin qilma.";
 
-/** Matnni Interactions API dan ajratib oladi (output_text yoki steps[].content[].text). */
 function interactionText(data: {
   output_text?: string;
   steps?: { content?: { text?: string }[] }[];
@@ -256,7 +429,6 @@ async function geminiTranscribe(
       body: JSON.stringify({
         model: config.model,
         input: [{ type: "audio", data: base64, mime_type: audioMime(mimeType) }],
-        // smart: filler so'zlarni tozalab, tinish belgilari bilan o'qiladigan matn beradi.
         generation_config: { transcription_config: { mode: "smart" } },
       }),
     },
@@ -276,30 +448,115 @@ async function geminiTranscribe(
   return text;
 }
 
+interface WhisperResult {
+  text: string;
+  noSpeechProb: number;
+  avgLogprob: number | null;
+}
+
+/** Groq Whisper: transkript + ishonch ko'rsatkichlari (verbose_json). */
+async function groqTranscribe(
+  config: GroqConfig,
+  mimeType: string,
+  base64: string,
+): Promise<WhisperResult> {
+  const form = new FormData();
+  const bytes = fromBase64(base64);
+  form.set(
+    "file",
+    new Blob([bytes as unknown as BlobPart], { type: mimeType }),
+    `voice.${mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "m4a" : "mp3"}`,
+  );
+  form.set("model", config.audioModel);
+  form.set("response_format", "verbose_json");
+  form.set("temperature", "0");
+
+  const response = await fetch(`${config.baseUrl}/audio/transcriptions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${config.apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new AiError(`Groq Whisper: HTTP ${response.status} ${body.slice(0, 200)}`, {
+      retryable: response.status === 429 || response.status >= 500,
+    });
+  }
+  const data = await response.json() as {
+    text?: string;
+    segments?: { no_speech_prob?: number; avg_logprob?: number }[];
+  };
+  const text = (data.text ?? "").trim();
+  if (!text) throw new AiError("Groq Whisper bo'sh javob qaytardi");
+  const segments = data.segments ?? [];
+  const noSpeechProb = segments.reduce(
+    (max, segment) => Math.max(max, Number(segment.no_speech_prob ?? 0)),
+    0,
+  );
+  const logprobs = segments
+    .map((segment) => Number(segment.avg_logprob))
+    .filter((value) => Number.isFinite(value));
+  const avgLogprob = logprobs.length > 0
+    ? logprobs.reduce((sum, value) => sum + value, 0) / logprobs.length
+    : null;
+  return { text, noSpeechProb, avgLogprob };
+}
+
+export interface TranscriptResult {
+  text: string;
+  model: string;
+  provider: AiProvider;
+  /** 0–1: nutq borligiga ishonch. Past bo'lsa javob baholanmaydi. */
+  audioQuality: number;
+}
+
 /**
  * Audio/voice faylini matnga aylantiradi.
- * Avval AI_AUDIO_MODEL (gemini-3.5-transcribe) ishlatiladi; u ishlamasa (model band,
- * limit, format) asosiy AI modeli bilan matnga ko'chiramiz — ovozli javob yo'qolmasin.
+ * Tartib: Gemini transkripsiya modeli → Groq Whisper → Gemini asosiy modeli.
+ * Ovozli javob hech qachon jimgina yo'qolmaydi.
  */
 export async function transcribeAudio(input: {
   mimeType: string;
   base64: string;
   settingsModel?: string | null;
-}): Promise<{ text: string; model: string }> {
+  allowFallback?: boolean;
+}): Promise<TranscriptResult> {
   const config = aiAudioConfig(input.settingsModel);
-  if (!config) throw new AiError("AI_API_KEY sozlanmagan");
-  if (config.provider !== "gemini") {
-    throw new AiError("Ovoz transkripsiyasi uchun Gemini provayderi kerak");
+  const groq = groqConfig();
+  const allowFallback = input.allowFallback !== false && fallbackAiEnabled();
+  const errors: string[] = [];
+
+  if (config && config.provider === "gemini" && !breakerOpen("gemini")) {
+    try {
+      const text = await geminiTranscribe(config, input.mimeType, input.base64);
+      recordSuccess("gemini");
+      return { text, model: config.model, provider: "gemini", audioQuality: 0.85 };
+    } catch (error) {
+      recordFailure("gemini", error instanceof AiError ? error.reason : String(error));
+      errors.push(error instanceof AiError ? error.reason : String(error));
+      console.error("transkripsiya modeli xatosi; zaxira sinaladi", errors.at(-1));
+    }
   }
 
-  try {
-    const text = await geminiTranscribe(config, input.mimeType, input.base64);
-    return { text, model: config.model };
-  } catch (error) {
-    console.error(
-      "transkripsiya modeli xatosi; asosiy model bilan urinamiz",
-      error instanceof AiError ? error.reason : error,
-    );
+  if (groq && allowFallback) {
+    try {
+      const whisper = await groqTranscribe(groq, input.mimeType, input.base64);
+      // Whisper ishonchi: no_speech_prob yuqori bo'lsa nutq yo'q; avg_logprob past bo'lsa shovqin.
+      const speech = 1 - Math.min(1, Math.max(0, whisper.noSpeechProb));
+      const clarity = whisper.avgLogprob === null
+        ? 0.8
+        : Math.min(1, Math.max(0, (whisper.avgLogprob + 1.2) / 1.2));
+      return {
+        text: whisper.text,
+        model: groq.audioModel,
+        provider: "groq",
+        audioQuality: Math.min(speech, clarity),
+      };
+    } catch (error) {
+      errors.push(error instanceof AiError ? error.reason : String(error));
+      console.error("Groq Whisper xatosi; Gemini asosiy modeli sinaladi", errors.at(-1));
+    }
   }
 
   const main = aiConfig(input.settingsModel);
@@ -311,7 +568,7 @@ export async function transcribeAudio(input: {
     false,
     4096,
   );
-  return { text, model: main.model };
+  return { text, model: main.model, provider: "gemini", audioQuality: 0.7 };
 }
 
 export function parseJsonLoose(raw: string): Record<string, unknown> | null {
@@ -378,9 +635,15 @@ const TRACK_RUBRIC: Record<string, string> = {
     "Self study mezoni: mashq haqiqatan bajarilganmi, topshiriq talabi to'liq bajarilganmi. Bajarilmagan bo'lsa done = false.",
 };
 
-function gradingSystem(track?: string | null): string {
+function gradingSystem(track?: string | null, provider?: AiProvider): string {
   const rubric = track ? TRACK_RUBRIC[track.toLowerCase()] : null;
-  return rubric ? `${GRADING_SYSTEM}\n\n${rubric}` : GRADING_SYSTEM;
+  let system = rubric ? `${GRADING_SYSTEM}\n\n${rubric}` : GRADING_SYSTEM;
+  if (provider === "groq") {
+    system +=
+      "\n\nDIQQAT: bu javob zaxira AI orqali baholanmoqda. Talaffuz haqida umuman izoh berma; " +
+      "faqat matn, grammatika, lug'at va mazmun bo'yicha bahola.";
+  }
+  return system;
 }
 
 export interface GradeInput {
@@ -392,6 +655,15 @@ export interface GradeInput {
   /** Yo'nalish (writing, speaking, ...) — baholash mezoni uchun. */
   track?: string | null;
   settingsModel?: string | null;
+  /** Zaxira AI ruxsat etilganmi (sozlamadan). */
+  allowFallback?: boolean;
+}
+
+function gradeValidator(raw: string): boolean {
+  const parsed = parseJsonLoose(raw);
+  if (!parsed) return false;
+  const score = Number(parsed.score);
+  return Number.isFinite(score) && typeof parsed.feedback === "string";
 }
 
 export async function gradeSubmission(input: GradeInput): Promise<GradeResult> {
@@ -421,11 +693,17 @@ export async function gradeSubmission(input: GradeInput): Promise<GradeResult> {
     for (const media of input.media) parts.push({ inline: media });
   }
 
-  const { text, model } = await generate(gradingSystem(input.track), parts, {
-    json: true,
-    maxTokens: 900,
-    settingsModel: input.settingsModel,
-  });
+  const { text, model, provider } = await callAi(
+    gradingSystem(input.track),
+    parts,
+    {
+      json: true,
+      maxTokens: 900,
+      settingsModel: input.settingsModel,
+      validate: gradeValidator,
+      allowFallback: input.allowFallback,
+    },
+  );
 
   const parsed = parseJsonLoose(text);
   if (!parsed) throw new AiError("AI javobini o'qib bo'lmadi");
@@ -439,7 +717,158 @@ export async function gradeSubmission(input: GradeInput): Promise<GradeResult> {
     : 0.7;
   const done = typeof parsed.done === "boolean" ? parsed.done : score >= 6;
 
-  return { score, feedback, confidence, done, model };
+  return { score, feedback, confidence, done, model, provider };
+}
+
+// --------------------------------------------------------- qo'lyozmani o'qish
+const READ_SYSTEM = `Sen qo'lyozma va bosma matnni o'qiydigan yordamchisan.
+Vazifa: rasm/fayldagi yozuvni SO'ZMA-SO'Z ko'chirish.
+
+Qoidalar:
+- Imlo va grammatika xatolarini TUZATMA — o'quvchi yozganidek yoz.
+- Tushunarsiz joyni [?] bilan belgila.
+- Hech narsa o'ylab topma.
+- Faqat JSON qaytar: {"transcript": string, "legibility": number, "unreadable_parts": string[]}
+- legibility — 0 dan 1 gacha: rasm qanchalik aniq o'qilgani (0 = umuman o'qilmaydi).`;
+
+export interface HandwritingResult {
+  transcript: string;
+  legibility: number;
+  unreadableParts: string[];
+  provider: AiProvider;
+  model: string;
+}
+
+/** Birinchi bosqich: faqat o'qish. Baholash keyin, ishonch yetarli bo'lsa bo'ladi. */
+export async function readHandwriting(input: {
+  media: { mimeType: string; base64: string }[];
+  text?: string;
+  settingsModel?: string | null;
+  allowFallback?: boolean;
+}): Promise<HandwritingResult> {
+  const parts: AiPart[] = [];
+  if (input.text?.trim()) parts.push({ text: input.text.trim() });
+  parts.push({ text: "Quyidagi rasm(lar)dagi yozuvni o'qi." });
+  for (const media of input.media) parts.push({ inline: media });
+
+  const { text, model, provider } = await callAi(READ_SYSTEM, parts, {
+    json: true,
+    maxTokens: 1200,
+    settingsModel: input.settingsModel,
+    validate: (raw) => {
+      const parsed = parseJsonLoose(raw);
+      return parsed !== null && typeof parsed.transcript === "string";
+    },
+    allowFallback: input.allowFallback,
+  });
+
+  const parsed = parseJsonLoose(text) ?? {};
+  const legibilityRaw = Number(parsed.legibility);
+  // Zaxira AI (Groq) qo'lyozmada ishonchli emas — baribir ustoz tekshiradi.
+  const legibility = provider === "groq"
+    ? 0
+    : Number.isFinite(legibilityRaw)
+    ? Math.min(1, Math.max(0, legibilityRaw))
+    : 0.6;
+  return {
+    transcript: String(parsed.transcript ?? "").slice(0, 6000),
+    legibility,
+    unreadableParts: Array.isArray(parsed.unreadable_parts)
+      ? parsed.unreadable_parts.map((part) => String(part)).slice(0, 10)
+      : [],
+    provider,
+    model,
+  };
+}
+
+export interface ProviderPing {
+  name: string;
+  ok: boolean;
+  ms: number;
+  detail?: string;
+}
+
+/**
+ * /health uchun: har bir provayderning kaliti va model nomi amaldaligini
+ * arzon so'rov bilan tekshiradi (generatsiya qilmaydi — kredit sarflamaydi).
+ */
+export async function pingProviders(settingsModel?: string | null): Promise<ProviderPing[]> {
+  const results: ProviderPing[] = [];
+
+  const gemini = aiConfig(settingsModel);
+  if (!gemini || gemini.provider !== "gemini") {
+    results.push({ name: "Gemini", ok: false, ms: 0, detail: "AI_API_KEY yo'q" });
+  } else {
+    const started = Date.now();
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${
+          encodeURIComponent(gemini.model)
+        }`,
+        {
+          headers: { "x-goog-api-key": gemini.apiKey },
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      const ms = Date.now() - started;
+      results.push(response.ok
+        ? { name: `Gemini (${gemini.model})`, ok: true, ms }
+        : {
+          name: `Gemini (${gemini.model})`,
+          ok: false,
+          ms,
+          detail: `HTTP ${response.status} — model nomini tekshiring`,
+        });
+    } catch (error) {
+      results.push({
+        name: `Gemini (${gemini.model})`,
+        ok: false,
+        ms: Date.now() - started,
+        detail: error instanceof Error ? error.name : "tarmoq xatosi",
+      });
+    }
+  }
+
+  const groq = groqConfig();
+  if (!groq) {
+    results.push({ name: "Groq (zaxira)", ok: false, ms: 0, detail: "GROQ_API_KEY yo'q" });
+    return results;
+  }
+  const started = Date.now();
+  try {
+    const response = await fetch(`${groq.baseUrl}/models`, {
+      headers: { authorization: `Bearer ${groq.apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const ms = Date.now() - started;
+    if (!response.ok) {
+      results.push({
+        name: `Groq (${groq.model})`,
+        ok: false,
+        ms,
+        detail: `HTTP ${response.status}`,
+      });
+      return results;
+    }
+    const data = await response.json() as { data?: { id?: string }[] };
+    const ids = (data.data ?? []).map((model) => model.id ?? "");
+    const missing = [groq.model, groq.visionModel, groq.audioModel]
+      .filter((model) => !ids.includes(model));
+    results.push({
+      name: `Groq (${groq.model})`,
+      ok: missing.length === 0,
+      ms,
+      detail: missing.length > 0 ? `model topilmadi: ${missing.join(", ")}` : undefined,
+    });
+  } catch (error) {
+    results.push({
+      name: `Groq (${groq.model})`,
+      ok: false,
+      ms: Date.now() - started,
+      detail: error instanceof Error ? error.name : "tarmoq xatosi",
+    });
+  }
+  return results;
 }
 
 const TASK_SYSTEM = `Sen "Ascend Academy" o'quv markazining ustozisan.
@@ -467,14 +896,22 @@ export async function generateDailyTask(options: {
     ? options.recentPrompts.slice(0, 5).map((prompt, index) => `${index + 1}. ${prompt}`).join("\n")
     : "Hozircha mavzular yo'q — umumiy foydali mashq tuz (masalan, ingliz tili yoki mantiq).";
 
-  const { text, model } = await generate(
+  const { text, model } = await callAi(
     TASK_SYSTEM,
     [{
       text:
         `O'quvchi: ${options.studentName}\n\nOxirgi mavzular:\n${context}\n\n` +
         "Shu mavzularga mos bitta yangi mashq tuz.",
     }],
-    { json: true, maxTokens: 600, settingsModel: options.settingsModel },
+    {
+      json: true,
+      maxTokens: 600,
+      settingsModel: options.settingsModel,
+      validate: (raw) => {
+        const parsed = parseJsonLoose(raw);
+        return parsed !== null && typeof parsed.prompt === "string";
+      },
+    },
   );
 
   const parsed = parseJsonLoose(text);
@@ -504,11 +941,10 @@ export async function answerQuestion(options: {
   studentName: string;
   settingsModel?: string | null;
 }): Promise<string> {
-  const { text } = await generate(
+  const { text } = await callAi(
     TUTOR_SYSTEM,
     [{
-      text:
-        `O'quvchi: ${options.studentName}\nSavol: ${options.question.slice(0, 2000)}`,
+      text: `O'quvchi: ${options.studentName}\nSavol: ${options.question.slice(0, 2000)}`,
     }],
     { maxTokens: 900, settingsModel: options.settingsModel },
   );

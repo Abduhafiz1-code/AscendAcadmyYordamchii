@@ -12,6 +12,9 @@ import type {
   UserRow,
 } from "./types.ts";
 
+const GROUP_ANONYMOUS_BOT_ID = 1087968824;
+const CHANNEL_ANONYMOUS_BOT_ID = 136817688;
+
 export interface AppContext {
   tg: TelegramApi;
   db: Db;
@@ -42,18 +45,27 @@ export async function buildContext(
   const chat = message?.chat ?? callback?.message?.chat;
   if (!chat) return null;
 
-  // Anonim guruh admini `from` maydonida GroupAnonymousBot ko'rinishida keladi.
-  // Faqat sender_chat aynan joriy guruh bo'lsa admin xabari deb olamiz.
+  // Anonim guruh admini va kanal nomidan yozilgan xabarlar.
+  // Telegram bunday xabarda `from` = GroupAnonymousBot (1087968824) yoki ChannelBot
+  // (136817688) yuboradi, haqiqiy yuboruvchi esa `sender_chat` da bo'ladi.
+  // Guruhdagi har qanday `sender_chat` xabarini ustoz amali deb olamiz.
+  const isGroupChat = chat.type === "group" || chat.type === "supergroup";
+  const rawSender = message?.from ?? callback?.from;
+  const senderChat = message?.sender_chat;
+  const senderChatId = senderChat?.id ?? null;
+  const anonymousFromBotId = rawSender
+    ? rawSender.id === GROUP_ANONYMOUS_BOT_ID || rawSender.id === CHANNEL_ANONYMOUS_BOT_ID
+    : false;
   const anonymousGroupAdmin = Boolean(
-    message?.sender_chat && message.sender_chat.id === message.chat.id,
+    isGroupChat && (senderChat || anonymousFromBotId),
   );
   const sender = anonymousGroupAdmin
     ? {
-      id: chat.id,
+      id: senderChatId ?? chat.id,
       is_bot: false,
-      first_name: message?.author_signature?.trim() || "Guruh admini",
+      first_name: message?.author_signature?.trim() || senderChat?.title || "Guruh admini",
     }
-    : message?.from ?? callback?.from;
+    : rawSender;
   if (!sender || (sender.is_bot && !anonymousGroupAdmin)) return null;
 
   const settings = await db.getSettings();

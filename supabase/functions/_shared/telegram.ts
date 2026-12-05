@@ -1,4 +1,5 @@
 import { env } from "./env.ts";
+import { htmlToPlain, splitMessage } from "./logic/format.ts";
 import type { TgInlineButton, TgReplyMarkup, TgUpdate } from "./types.ts";
 
 const API_ROOT = "https://api.telegram.org";
@@ -42,6 +43,21 @@ export class TelegramError extends Error {
   }
 }
 
+/** Telegram HTML teglarini o'qiy olmadi (foydalanuvchi matni escape qilinmagan). */
+export function isParseError(error: unknown): boolean {
+  if (!(error instanceof TelegramError)) return false;
+  return /can't parse entities|can't find end tag|unmatched|unsupported start tag|entity/i
+    .test(error.description);
+}
+
+/** Bot bloklangan yoki foydalanuvchi botga /start bosmagan. */
+export function isForbidden(error: unknown): boolean {
+  if (!(error instanceof TelegramError)) return false;
+  if (error.code === 403) return true;
+  return /bot was blocked|user is deactivated|chat not found|bot can't initiate/i
+    .test(error.description);
+}
+
 export class MediaTooLargeError extends Error {
   constructor(public size: number) {
     super(`Fayl juda katta: ${size} bayt`);
@@ -77,7 +93,9 @@ export class TelegramApi {
       };
       if (data.ok) return data.result as T;
       if (res.status === 429 && attempt < 2) {
-        const wait = Math.min(data.parameters?.retry_after ?? 1, 5);
+        // Telegram aytgan soniya kutiladi (ko'pi bilan 30 s), keyin qayta uriniladi.
+        const wait = Math.min(Math.max(data.parameters?.retry_after ?? 1, 1), 30);
+        console.warn(`Telegram 429: ${method} — ${wait}s kutiladi`);
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
         continue;
       }
@@ -86,19 +104,60 @@ export class TelegramApi {
     throw new Error(`${method}: urinishlar tugadi`);
   }
 
+  /**
+   * Xabar yuboradi. 4096 belgidan uzun matn bo'laklarga bo'linadi (Telegram limiti).
+   * HTML o'qilmasa ("can't parse entities") xabar oddiy matn sifatida qayta yuboriladi —
+   * foydalanuvchi matni hech qachon yo'qolmaydi.
+   */
   async sendMessage(chatId: number, text: string, options: SendOptions = {}): Promise<number> {
-    const result = await this.call<{ message_id: number }>("sendMessage", {
+    const chunks = splitMessage(text);
+    let firstId = 0;
+    for (let index = 0; index < chunks.length; index++) {
+      const chunk = chunks[index];
+      const isLast = index === chunks.length - 1;
+      const messageId = await this.sendChunk(chatId, chunk, {
+        ...options,
+        markup: isLast ? options.markup : undefined,
+        replyTo: index === 0 ? options.replyTo : null,
+      });
+      if (index === 0) firstId = messageId;
+    }
+    return firstId;
+  }
+
+  private async sendChunk(
+    chatId: number,
+    text: string,
+    options: SendOptions,
+  ): Promise<number> {
+    const parseMode = options.parseMode === null ? undefined : (options.parseMode ?? "HTML");
+    const payload: Record<string, unknown> = {
       chat_id: chatId,
       text,
-      parse_mode: options.parseMode === null ? undefined : (options.parseMode ?? "HTML"),
+      parse_mode: parseMode,
       disable_web_page_preview: options.disablePreview ?? true,
       message_thread_id: options.threadId ?? undefined,
       reply_parameters: options.replyTo
         ? { message_id: options.replyTo, allow_sending_without_reply: true }
         : undefined,
       reply_markup: options.markup,
-    });
-    return result.message_id;
+    };
+    try {
+      const result = await this.call<{ message_id: number }>("sendMessage", payload);
+      return result.message_id;
+    } catch (error) {
+      if (!parseMode || !isParseError(error)) throw error;
+      console.error(
+        "HTML o'qilmadi, oddiy matn sifatida yuboriladi",
+        error instanceof Error ? error.message : String(error),
+      );
+      const plain = await this.call<{ message_id: number }>("sendMessage", {
+        ...payload,
+        text: htmlToPlain(text),
+        parse_mode: undefined,
+      });
+      return plain.message_id;
+    }
   }
 
   async editMessage(
@@ -107,14 +166,27 @@ export class TelegramApi {
     text: string,
     markup?: TgReplyMarkup,
   ): Promise<void> {
-    await this.call("editMessageText", {
-      chat_id: chatId,
-      message_id: messageId,
-      text,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      reply_markup: markup,
-    });
+    const [head, ...rest] = splitMessage(text);
+    try {
+      await this.call("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text: head,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        reply_markup: rest.length === 0 ? markup : undefined,
+      });
+    } catch (error) {
+      if (!isParseError(error)) throw error;
+      await this.call("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text: htmlToPlain(head),
+        disable_web_page_preview: true,
+        reply_markup: rest.length === 0 ? markup : undefined,
+      });
+    }
+    for (const chunk of rest) await this.sendMessage(chatId, chunk);
   }
 
   async deleteMessage(chatId: number, messageId: number): Promise<void> {
@@ -283,6 +355,16 @@ export class TelegramApi {
     await this.call("setMyCommands", { commands });
   }
 
+  /** /health uchun webhook holati. */
+  async getWebhookInfo(): Promise<{
+    url?: string;
+    pending_update_count?: number;
+    last_error_date?: number;
+    last_error_message?: string;
+  }> {
+    return await this.call("getWebhookInfo");
+  }
+
   async downloadFile(fileId: string): Promise<Uint8Array> {
     const info = await this.call<{ file_path?: string; file_size?: number }>("getFile", {
       file_id: fileId,
@@ -336,6 +418,8 @@ export interface ExtractedContent {
   mimeType: string | null;
   fileSize: number | null;
   mediaFileIds?: string[];
+  /** Ovoz/video davomiyligi (soniya) — juda qisqa audioni baholamaslik uchun. */
+  duration?: number | null;
 }
 
 export function extractContent(message: {
@@ -343,10 +427,16 @@ export function extractContent(message: {
   caption?: string;
   photo?: { file_id: string; file_size?: number }[];
   media_group_file_ids?: string[];
-  voice?: { file_id: string; mime_type?: string; file_size?: number };
-  audio?: { file_id: string; mime_type?: string; file_name?: string; file_size?: number };
+  voice?: { file_id: string; mime_type?: string; file_size?: number; duration?: number };
+  audio?: {
+    file_id: string;
+    mime_type?: string;
+    file_name?: string;
+    file_size?: number;
+    duration?: number;
+  };
   video?: { file_id: string; mime_type?: string; file_name?: string; file_size?: number };
-  video_note?: { file_id: string; file_size?: number };
+  video_note?: { file_id: string; file_size?: number; duration?: number };
   document?: { file_id: string; mime_type?: string; file_name?: string; file_size?: number };
   sticker?: { file_id: string; file_size?: number; is_animated?: boolean; is_video?: boolean };
 }): ExtractedContent | null {
@@ -371,6 +461,7 @@ export function extractContent(message: {
       fileName: null,
       mimeType: message.voice.mime_type ?? "audio/ogg",
       fileSize: message.voice.file_size ?? null,
+      duration: message.voice.duration ?? null,
     };
   }
   if (message.audio) {
@@ -381,6 +472,7 @@ export function extractContent(message: {
       fileName: message.audio.file_name ?? null,
       mimeType: message.audio.mime_type ?? "audio/mpeg",
       fileSize: message.audio.file_size ?? null,
+      duration: message.audio.duration ?? null,
     };
   }
   if (message.video) {
@@ -401,6 +493,7 @@ export function extractContent(message: {
       fileName: null,
       mimeType: "video/mp4",
       fileSize: message.video_note.file_size ?? null,
+      duration: message.video_note.duration ?? null,
     };
   }
   if (message.document) {

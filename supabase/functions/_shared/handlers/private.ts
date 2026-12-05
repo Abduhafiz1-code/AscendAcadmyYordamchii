@@ -36,6 +36,7 @@ import {
   startSettingEdit,
 } from "./panel.ts";
 import { handleSubmission } from "./submissions.ts";
+import { sendHealth } from "./health.ts";
 
 export async function sendDailyTask(ctx: AppContext, user: UserRow): Promise<void> {
   const teacherTask = await ctx.db.answerableTask(user.id, ["personal", "class", "self_study"]);
@@ -352,6 +353,10 @@ async function handlePrivateCommand(
   }
   if (isCommand(text, "/id")) {
     await reply(ctx, fill(T.idText, { id: ctx.sender.id }));
+    return true;
+  }
+  if (isCommand(text, "/health") || isCommand(text, "/sogliq")) {
+    await sendHealth(ctx);
     return true;
   }
   if (isCommand(text, "/ustoz")) {

@@ -60,6 +60,15 @@ bash scripts/setup_bot.sh
 # 5) Cron (tick, kunlik, haftalik): supabase/cron.sql dagi izohlarga qarang (Vault + pg_cron)
 ```
 
+Yoki hammasini bitta buyruq bilan (baza → funksiyalar → webhook → sxema → smoke test):
+
+```bash
+bash scripts/deploy.sh
+# ixtiyoriy smoke test (webhook 200 qaytishini tekshiradi): SMOKE_CHAT_ID=<telegram_id> bash scripts/deploy.sh
+```
+
+Deploy tugagach botda **`/health`** ni yuboring: baza sxemasi, secret'lar, webhook, AI provayderlar va guruhlarda bot adminligi bitta xabarda ko'rinadi.
+
 Keyin:
 1. Botni guruhga **admin** qiling. BotFather → `/mybots` → Bot Settings → **Group Privacy → Turn off**, botni guruhdan chiqarib qayta qo'shing.
 2. Guruhda `/ulash` yuboring (faqat admin/ustoz). Bo'limlar yaratilmaydi, mavjudlari taniladi.
@@ -72,7 +81,7 @@ Keyin:
 **Ustoz (guruhda):** `/vazifalar` `/navbat` `/stat` `/bolimlar` `/profil [ism]` `/bolim` `/yonalish` `/vazifa matn` `/oquvchilar` `/bahola 8` `/muddat 3` `/yopish` `/ochirish` `/reyting`
 **Admin (guruhda):** `/ball @nik 5` — o'quvchi ballini qo'shadi yoki ayiradi (`-5`)
 **Ustoz (shaxsiy):** `/panel` `/bolimlar` `/ustoz_taklif` `/elon matn`
-**Admin (shaxsiy):** `/admin_qosh <telegram_id yoki @username>` `/adminlikdan_chiqish`
+**Admin (shaxsiy):** `/admin_qosh <telegram_id yoki @username>` `/adminlikdan_chiqish` `/health`
 
 `/yordam` rolga qarab buyruqlarni ko'rsatadi. `/navbat` — tekshirish kutayotgan javoblar (fayl nomi va sababi bilan), `/stat` — guruh statistikasi, `/bolimlar` — bo'limlar sog'lig'i (nomi, turi, yo'nalishi, oxirgi vazifasi), `/vazifalarim` — o'quvchining faol vazifalari.
 
@@ -98,6 +107,17 @@ npx supabase secrets set AI_MODEL=gemini-4-neon AI_AUDIO_MODEL=gemini-3.5-transc
 
 Transkripsiya modeli xato bersa, bot ovozni asl audio sifatida asosiy modelga yuborib matnga ko'chiradi; vazifa baholashda esa audio bevosita baholanadi.
 
+### Zaxira AI (Groq)
+
+Gemini 429/5xx/qayta urinish/taym-aut/bo'sh yoki buzuq JSON qaytarsa, bot avtomatik **Groq**'ga o'tadi (kalit/so'rov xatosida — 400/401/403 — o'tilmaydi). Har bir so'rov 25 soniya bilan cheklangan, ketma-ket 3 xatodan keyin provayder 5 daqiqa o'tkazib yuboriladi. Javob bergan provayder `submissions.ai_provider` ga yoziladi.
+
+```bash
+npx supabase secrets set GROQ_API_KEY=gsk_... GROQ_MODEL=openai/gpt-oss-120b \
+  GROQ_VISION_MODEL=qwen/qwen3.8-27b GROQ_AUDIO_MODEL=whisper-large-v3-turbo
+```
+
+Zaxira rejimida **qo'lyozma rasmi baholanmaydi** (vizion modellar qo'lyozmada zaif) — javob ustozga ketadi, ovoz esa transkript bo'yicha baholanadi va **talaffuz haqida izoh berilmaydi**. Ikkala provayder ham ishlamasa javob `pending_ai` bo'lib worker orqali 2/5/10 daqiqadan keyin qayta baholanadi (ko'pi bilan 3 marta), so'ng ustozga yuboriladi. Panelda «🛡 Zaxira AI» tugmasi bilan o'chirish mumkin.
+
 ## Fikr-mulohaza
 
 O'quvchi `/fikr` yoki «💬 Fikr bildirish» bilan yozadi → `feedback` jadvaliga tushadi, ustozlarga xabar boradi, panelda «💬 Fikrlar» da ko'rinadi.
@@ -105,21 +125,25 @@ O'quvchi `/fikr` yoki «💬 Fikr bildirish» bilan yozadi → `feedback` jadval
 ## Testlar
 
 ```bash
-npm test      # 48 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari
+npm test      # 64 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari
 npm run check # tip tekshiruvi
 ```
+
+`supabase/tests/reliability_test.ts` alohida tekshiradi: uzun xabarni bo'laklash va HTML zaxirasi, `REQUIRED_SCHEMA` ning migrationlarda to'liq e'lon qilinganligi, muddat formatlari («soat 20:00 gacha», «juma kuni soat 18:00», «kechgacha», «5-dekabrgacha», «kuniga 5 ta gap» — muddat emas), AI zaxirasi va circuit breaker, qo'lyozma/ovoz ishonch chegaralari, update urinishlari (3 marta → `failed`) va guruh chat_id migratsiyasi.
 
 ## Muammolarni topish
 
 1. **Loglar:** Supabase Dashboard → Edge Functions → `telegram` (yoki `worker`) → Logs. Har bir update o'z `update_id` si bilan yoziladi. Muhim xatolar (baza, AI, fayl) adminlarga Telegramda ham boradi — bir xil xato 10 daqiqada bir martadan ko'p yuborilmaydi.
-2. **Migratsiyalar:** `npx supabase db push`. `processed_updates` jadvalida `status` va `claimed_at`, `app_settings` da `ai_min_confidence` ustunlari bo'lishi kerak (`20261204000000_update_state_and_ai_confidence.sql`).
-3. **Secretlar:** `npx supabase secrets list`. Kerak: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `AI_API_KEY`, `ADMIN_TELEGRAM_IDS`, `WORKER_SECRET`.
+2. **Migratsiyalar:** `npx supabase db push`. Kerakli ustunlar: `processed_updates.status/claimed_at/attempts/failed_at/last_error`, `submissions.transcript/ai_provider/attempts/ai_retry_at`, `app_settings.min_legibility/min_audio_confidence/max_resubmit_attempts/fallback_ai_enabled` (`20261205000000_*` va `20261205000100_*`). Eng oson yo'l — `/health` yoki `npx deno run --allow-env --allow-net scripts/schema_check.ts`.
+3. **Secretlar:** `npx supabase secrets list`. Kerak: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `AI_API_KEY`, `GROQ_API_KEY`, `ADMIN_TELEGRAM_IDS`, `WORKER_SECRET`.
 4. **Webhook:** `bash scripts/setup_bot.sh` yoki `curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"` — `last_error_message` ni ko'ring.
 5. **Bot guruhda:** bot admin bo'lsin; BotFather → Bot Settings → **Group Privacy → Turn off**; botni guruhdan chiqarib qayta qo'shing.
 6. **Vazifa qabul qilinmayapti:** guruhda `/bolimlar`. «⚠️ turi noma'lum» bo'lsa, ustoz vazifa tashlaganda bot bo'limni avtomatik **vazifa** deb belgilaydi va shaxsiy chatga tasdiq yuboradi. Xohlasa `/bolim` bilan tasdiqlaydi.
 7. **Javob baholanmayapti:** `/navbat` da javob bormi? `AI_API_KEY` va model to'g'rimi? 14 MB dan katta fayl qabul qilinmaydi. `.docx` matni ajratiladi, `.m4a/.opus/.amr` kengaytmadan aniqlanadi, HEIC rasmda o'quvchidan JPG/PNG so'raladi va javob ustozga qo'lda ketadi.
 8. **Sozlama saqlanmayapti:** panel «⚠️ Saqlanmadi: ...» bilan sababni ko'rsatadi — odatda migration qo'llanmagan yoki `app_settings` qatori yo'q.
-9. **Javob yo'qolmayapti:** update ikki bosqichda belgilanadi (`processing` → `done`). Funksiya yiqilsa belgi o'chiriladi; Telegram qayta yuborganda update qayta ishlanadi (3 daqiqadan oshgan `processing` eskirgan hisoblanadi).
+9. **Javob yo'qolmayapti:** update ikki bosqichda belgilanadi (`processing` → `done`). Funksiya yiqilsa belgi o'chiriladi; Telegram qayta yuborganda update qayta ishlanadi (3 daqiqadan oshgan `processing` eskirgan hisoblanadi), ko'pi bilan 3 marta — keyin `failed` bo'lib adminga xabar boradi.
+10. **`/health` (admin):** baza sxemasi (`REQUIRED_SCHEMA` jonli bazada `select ... limit 0` bilan), secret'lar (faqat bor/yo'q), webhook URL va `last_error_message`, Gemini/Groq kaliti va model nomi (javob vaqti bilan), oxirgi 24 soatdagi update'lar va har bir guruhda bot adminligi. «Bazada yetishmayapti: ...» chiqsa — `supabase db push`.
+11. **Kod ↔ baza nomuvofiqligi:** `npm test` dagi sxema testi va `scripts/schema_check.ts` migrationlar bilan kodni solishtiradi; deploy skripti shu tekshiruvdan o'tmasa to'xtaydi.
 
 ## Muhim eslatmalar
 

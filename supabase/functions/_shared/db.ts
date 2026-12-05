@@ -69,6 +69,10 @@ export type SubmissionPatch = Partial<
     | "ai_feedback"
     | "ai_confidence"
     | "ai_model"
+    | "ai_provider"
+    | "transcript"
+    | "attempts"
+    | "ai_retry_at"
     | "final_score"
     | "reviewed_by"
     | "reviewed_at"
@@ -169,13 +173,13 @@ export class Db {
     if (error) throw new Error(`bot_chats upsert: ${error.message}`);
   }
 
-  /** Guruh botga ulanganmi. Jadval hali yaratilmagan bo'lsa false (eski sozlama ishlayveradi). */
+  /** Guruh botga ulanganmi va faolmi. Jadval bo'lmasa false (eski sozlama ishlayveradi). */
   async isLinkedChat(chatId: number): Promise<boolean> {
     try {
-      const { data, error } = await this.client.from("bot_chats").select("chat_id")
-        .eq("chat_id", chatId).maybeSingle<{ chat_id: number }>();
+      const { data, error } = await this.client.from("bot_chats").select("chat_id,active")
+        .eq("chat_id", chatId).maybeSingle<{ chat_id: number; active: boolean | null }>();
       if (error) throw new Error(error.message);
-      return Boolean(data);
+      return Boolean(data) && data?.active !== false;
     } catch (error) {
       console.error("bot_chats tekshirilmadi", error);
       return false;
@@ -185,13 +189,46 @@ export class Db {
   async linkedChats(): Promise<{ chat_id: number; title: string | null }[]> {
     try {
       const { data, error } = await this.client.from("bot_chats")
-        .select("chat_id,title").order("title", { ascending: true });
+        .select("chat_id,title,active").eq("active", true).order("title", { ascending: true });
       if (error) throw new Error(error.message);
       return (data ?? []) as { chat_id: number; title: string | null }[];
     } catch (error) {
       console.error("ulangan guruhlar o'qilmadi", error);
       return [];
     }
+  }
+
+  /** Bot guruhdan chiqarildi — guruh nofaol bo'ladi, xato bermaydi. */
+  async deactivateChat(chatId: number): Promise<void> {
+    try {
+      const { error } = await this.client.from("bot_chats")
+        .update({ active: false }).eq("chat_id", chatId);
+      if (error) throw new Error(error.message);
+    } catch (error) {
+      console.error("guruh nofaol qilinmadi", chatId, error);
+    }
+  }
+
+  /**
+   * Guruh superguruhga aylandi: eski chat_id hamma joyda yangisiga almashtiriladi.
+   * Aks holda eski guruh ma'lumotlari (vazifalar, bo'limlar) yo'qoladi.
+   */
+  async migrateChat(oldId: number, newId: number, title: string | null): Promise<void> {
+    if (oldId === newId) return;
+    await this.client.from("bot_chats").upsert(
+      { chat_id: newId, title, linked_at: new Date().toISOString(), active: true },
+      { onConflict: "chat_id" },
+    );
+    await this.client.from("bot_chats").delete().eq("chat_id", oldId);
+    for (const table of ["tasks", "submissions", "topics"]) {
+      const { error } = await this.client.from(table).update({ chat_id: newId })
+        .eq("chat_id", oldId);
+      if (error) console.error(`chat migratsiyasi (${table})`, error.message);
+    }
+    const { error } = await this.client.from("app_settings")
+      .update({ group_chat_id: newId }).eq("group_chat_id", oldId);
+    if (error) console.error("chat migratsiyasi (app_settings)", error.message);
+    invalidateSettingsCache();
   }
 
   /** Guruhda ko'rilgan foydalanuvchi (ro'yxatlar guruh bo'yicha ajratiladi). */
@@ -903,39 +940,52 @@ export class Db {
   // ------------------------------------------------------------------- updates
   /**
    * Telegram qayta yuborgan update'ni bir marta ishlatish uchun.
-   * Ikki bosqich: `processing` → (muvaffaqiyat) `done`. Xato bo'lsa yozuv o'chiriladi va
+   * Ikki bosqich: `processing` → (muvaffaqiyat) `done`. Xato bo'lsa urinish sanaladi va
    * Telegram qayta yuborganda update qayta ishlanadi (javob yo'qolmaydi).
    * 3 daqiqadan oshgan `processing` eskirgan hisoblanadi va qayta olinadi.
+   * 3 urinishdan keyin `failed` bo'ladi — cheksiz takrorlanish bo'lmaydi.
    */
-  async claimUpdate(updateId: number): Promise<boolean> {
+  async claimUpdate(updateId: number, maxAttempts = 3): Promise<ClaimResult> {
     const staleMs = 3 * 60_000;
     const now = new Date();
     const { error } = await this.client.from("processed_updates").insert({
       update_id: updateId,
       status: "processing",
       claimed_at: now.toISOString(),
+      attempts: 1,
     });
-    if (!error) return true;
+    if (!error) return "fresh";
     if (error.code !== "23505") throw new Error(`claim update: ${error.message}`);
 
-    // Yozuv bor: bajarilgan bo'lsa — haqiqiy dublikat.
+    // Yozuv bor: bajarilgan yoki urinishlar tugagan bo'lsa — haqiqiy dublikat.
     const existing = unwrapOne(
       await this.client.from("processed_updates")
-        .select("status, claimed_at, created_at").eq("update_id", updateId)
-        .maybeSingle<{ status: string | null; claimed_at: string | null; created_at: string | null }>(),
+        .select("status, claimed_at, created_at, attempts").eq("update_id", updateId)
+        .maybeSingle<{
+          status: string | null;
+          claimed_at: string | null;
+          created_at: string | null;
+          attempts: number | null;
+        }>(),
       "processed_update",
     );
-    if (!existing) return true; // o'chirilgan (xato) — qayta ishlaymiz
-    if (existing.status === "done") return false;
+    if (!existing) return "fresh"; // o'chirilgan (xato) — qayta ishlaymiz
+    if (existing.status === "done" || existing.status === "failed") return "duplicate";
 
+    const attempts = Number(existing.attempts ?? 0);
     const claimedAt = new Date(existing.claimed_at ?? existing.created_at ?? 0).getTime();
-    if (Number.isFinite(claimedAt) && Date.now() - claimedAt < staleMs) return false;
+    if (Number.isFinite(claimedAt) && Date.now() - claimedAt < staleMs) return "duplicate";
+
+    if (attempts >= maxAttempts) {
+      await this.failUpdate(updateId, `${maxAttempts} urinishdan keyin ham bajarilmadi`);
+      return "failed";
+    }
 
     const { data, error: updateError } = await this.client.from("processed_updates")
-      .update({ status: "processing", claimed_at: now.toISOString() })
+      .update({ status: "processing", claimed_at: now.toISOString(), attempts: attempts + 1 })
       .eq("update_id", updateId).eq("status", "processing").select("update_id");
     if (updateError) throw new Error(`claim update retry: ${updateError.message}`);
-    return (data?.length ?? 0) > 0;
+    return (data?.length ?? 0) > 0 ? "fresh" : "duplicate";
   }
 
   /** Update muvaffaqiyatli bajarildi — endi takrorlansa dublikat hisoblanadi. */
@@ -945,11 +995,49 @@ export class Db {
     if (error) throw new Error(`finish update: ${error.message}`);
   }
 
-  /** Xato bo'ldi — belgini olib tashlaymiz, Telegram qayta yuborsa qayta ishlanadi. */
+  /** Urinishlar tugadi: update `failed` bo'ladi va boshqa qayta ishlanmaydi. */
+  async failUpdate(updateId: number, reason: string): Promise<void> {
+    const { error } = await this.client.from("processed_updates").update({
+      status: "failed",
+      failed_at: new Date().toISOString(),
+      last_error: reason.slice(0, 500),
+    }).eq("update_id", updateId);
+    if (error) console.error("fail update xatosi", updateId, error.message);
+  }
+
+  /**
+   * Xato bo'ldi — update qayta urinish uchun qoldiriladi, lekin urinishlar soni
+   * saqlanadi (cheksiz takrorlanish bo'lmasin). `claimed_at` eskirgan qilib qo'yiladi,
+   * shuning uchun keyingi urinish darhol olinadi.
+   */
   async releaseUpdate(updateId: number): Promise<void> {
+    const staleAt = new Date(Date.now() - 3 * 60_000).toISOString();
     const { error } = await this.client.from("processed_updates")
-      .delete().eq("update_id", updateId);
+      .update({ status: "processing", claimed_at: staleAt }).eq("update_id", updateId);
     if (error) console.error("release update xatosi", updateId, error.message);
+  }
+
+  /** /health uchun: oxirgi davrda ishlangan va xato bilan tugagan update'lar. */
+  async processedUpdateStats(since: Date): Promise<{ total: number; failed: number }> {
+    const [total, failed] = await Promise.all([
+      this.client.from("processed_updates").select("update_id", { count: "exact", head: true })
+        .gte("created_at", since.toISOString()),
+      this.client.from("processed_updates").select("update_id", { count: "exact", head: true })
+        .eq("status", "failed").gte("created_at", since.toISOString()),
+    ]);
+    if (total.error) throw new Error(`update stats: ${total.error.message}`);
+    if (failed.error) throw new Error(`update stats: ${failed.error.message}`);
+    return { total: total.count ?? 0, failed: failed.count ?? 0 };
+  }
+
+  /** AI navbatida turib, vaqti kelgan javoblar (worker qayta baholaydi). */
+  async pendingAiSubmissions(now: Date, limit = 5): Promise<SubmissionRow[]> {
+    return unwrapMany(
+      await this.client.from("submissions").select("*").eq("status", "pending_ai")
+        .not("ai_retry_at", "is", null).lte("ai_retry_at", now.toISOString())
+        .order("ai_retry_at", { ascending: true }).limit(limit),
+      "pending ai submissions",
+    ) as SubmissionRow[];
   }
 
   async cleanup(olderThan: Date): Promise<void> {
@@ -989,6 +1077,10 @@ function normalizeSettings(row: SettingsRow): SettingsRow {
     bot_tasks_per_day: Number(row.bot_tasks_per_day ?? 3),
     ai_tutor_per_day: Number(row.ai_tutor_per_day ?? 100),
     ai_min_confidence: Number(row.ai_min_confidence ?? 0.55),
+    min_legibility: Number(row.min_legibility ?? 0.55),
+    min_audio_confidence: Number(row.min_audio_confidence ?? 0.5),
+    max_resubmit_attempts: Number(row.max_resubmit_attempts ?? 2),
+    fallback_ai_enabled: row.fallback_ai_enabled ?? true,
   };
 }
 
@@ -1012,6 +1104,10 @@ export function defaultSettings(): SettingsRow {
     bot_tasks_per_day: 3,
     ai_tutor_per_day: 100,
     ai_min_confidence: 0.55,
+    min_legibility: 0.55,
+    min_audio_confidence: 0.5,
+    max_resubmit_attempts: 2,
+    fallback_ai_enabled: true,
     ai_enabled: true,
     ai_model: null,
     last_penalty_day: null,
@@ -1033,3 +1129,5 @@ export function hasDbConfig(): boolean {
 export function statusOf(submission: SubmissionRow): SubmissionStatus {
   return submission.status;
 }
+
+export type ClaimResult = "fresh" | "duplicate" | "failed";

@@ -3,6 +3,7 @@ import { esc, fmtPoints, truncate } from "../logic/format.ts";
 import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
 import { panelKeyboard, settingsKeyboard, topicsListKeyboard } from "../ui.ts";
 import { fmtDateTime } from "../logic/format.ts";
+import { renderHealth } from "./health.ts";
 import type { TgReplyMarkup, UserRow } from "../types.ts";
 
 const STATUS_ICON: Record<string, string> = {
@@ -269,6 +270,10 @@ export async function panelSection(
     };
   }
 
+  if (section === "health") {
+    return { text: await renderHealth(ctx), markup: panelKeyboard(ctx.isAdmin) };
+  }
+
   if (section === "settings") {
     const settings = ctx.settings;
     return {
@@ -283,7 +288,10 @@ export async function panelSection(
         remedial: settings.remedial_due_hours,
         aiLimit: settings.ai_tutor_per_day,
         aiState: settings.ai_enabled ? "✅ yoqilgan" : "⛔️ o'chirilgan",
+        fallbackState: settings.fallback_ai_enabled ? "✅ yoqilgan" : "⛔️ o'chirilgan",
         aiConf: Math.round(Number(settings.ai_min_confidence ?? 0.55) * 100),
+        legibility: Math.round(Number(settings.min_legibility ?? 0.55) * 100),
+        audioConf: Math.round(Number(settings.min_audio_confidence ?? 0.5) * 100),
         tz: esc(settings.tz),
       }),
       markup: settingsKeyboard(),
@@ -364,6 +372,20 @@ const SETTING_FIELDS: Record<
       return Number.isFinite(value) && value >= 0 && value <= 100 ? value / 100 : null;
     },
   },
+  legibility: {
+    label: "Qo'lyozma ishonch chegarasi (%)",
+    parse: (raw) => {
+      const value = Number(raw.replace("%", "").replace(",", "."));
+      return Number.isFinite(value) && value >= 0 && value <= 100 ? value / 100 : null;
+    },
+  },
+  audioconf: {
+    label: "Ovoz ishonch chegarasi (%)",
+    parse: (raw) => {
+      const value = Number(raw.replace("%", "").replace(",", "."));
+      return Number.isFinite(value) && value >= 0 && value <= 100 ? value / 100 : null;
+    },
+  },
 };
 
 const SETTING_DB_KEY: Record<string, string> = {
@@ -377,26 +399,32 @@ const SETTING_DB_KEY: Record<string, string> = {
   remedial: "remedial_due_hours",
   aiquota: "ai_tutor_per_day",
   aiconf: "ai_min_confidence",
+  legibility: "min_legibility",
+  audioconf: "min_audio_confidence",
 };
 
 /** Sozlama qiymatini foydalanuvchiga ko'rinadigan ko'rinishda. */
 function displaySetting(field: string, value: unknown): string {
   if (value === null || value === undefined) return "—";
-  if (field === "aiconf") return `${Math.round(Number(value) * 100)}%`;
+  if (field === "aiconf" || field === "legibility" || field === "audioconf") {
+    return `${Math.round(Number(value) * 100)}%`;
+  }
   if (typeof value === "boolean") return value ? "yoqilgan" : "o'chirilgan";
   return String(value);
 }
 
 export async function startSettingEdit(ctx: AppContext, field: string): Promise<string | null> {
-  // AI yoqish/o'chirish — holat tugmasi: qiymat so'ramaydi, darhol almashtiriladi.
-  if (field === "ai_toggle") {
-    const next = !ctx.settings.ai_enabled;
-    await ctx.db.updateSettings({ ai_enabled: next });
-    ctx.settings = { ...ctx.settings, ai_enabled: next };
+  // Yoqish/o'chirish — holat tugmasi: qiymat so'ramaydi, darhol almashtiriladi.
+  if (field === "ai_toggle" || field === "fallback_toggle") {
+    const isAi = field === "ai_toggle";
+    const next = isAi ? !ctx.settings.ai_enabled : !ctx.settings.fallback_ai_enabled;
+    const patch = isAi ? { ai_enabled: next } : { fallback_ai_enabled: next };
+    await ctx.db.updateSettings(patch);
+    ctx.settings = { ...ctx.settings, ...patch };
     return fill(T.valueSavedDetail, {
-      label: "AI",
-      from: displaySetting("ai_toggle", !next),
-      to: displaySetting("ai_toggle", next),
+      label: isAi ? "AI" : "Zaxira AI",
+      from: displaySetting(field, !next),
+      to: displaySetting(field, next),
     });
   }
   const config = SETTING_FIELDS[field];

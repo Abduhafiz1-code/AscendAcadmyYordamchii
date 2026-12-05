@@ -8,6 +8,7 @@ import { handlePrivate } from "../functions/_shared/handlers/private.ts";
 import { handleRegistration, startRegistration } from "../functions/_shared/handlers/onboarding.ts";
 import { BTN } from "../functions/_shared/texts.ts";
 import { defaultSettings } from "../functions/_shared/db.ts";
+import { resetAiBreakers } from "../functions/_shared/ai.ts";
 import type {
   SettingsRow,
   TaskRow,
@@ -336,24 +337,36 @@ class FakeTg {
 
 // Gemini javobini soxtalashtirish
 const realFetch = globalThis.fetch;
+/**
+ * Gemini soxta javobi. Rasmli javobda avval qo'lyozma o'qish bosqichi bo'ladi:
+ * o'qish so'roviga transkript, baholash so'roviga ball qaytariladi.
+ */
 function stubAi(score: number, confidence = 0.9) {
   Deno.env.set("AI_API_KEY", "test-key");
   Deno.env.set("AI_PROVIDER", "gemini");
-  globalThis.fetch = (() =>
-    Promise.resolve(
+  globalThis.fetch = ((_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      systemInstruction?: { parts?: { text?: string }[] };
+    };
+    const system = body.systemInstruction?.parts?.[0]?.text ?? "";
+    const text = system.includes("o'qiydigan yordamchisan")
+      ? JSON.stringify({
+        transcript: "Bugun maktabga bordim. Havo juda yaxshi edi.",
+        legibility: 0.95,
+        unreadable_parts: [],
+      })
+      : JSON.stringify({ score, feedback: "Yaxshi ish!", confidence, done: true });
+    return Promise.resolve(
       new Response(JSON.stringify({
-        candidates: [{
-          content: {
-            parts: [{
-              text: JSON.stringify({ score, feedback: "Yaxshi ish!", confidence, done: true }),
-            }],
-          },
-        }],
+        candidates: [{ content: { parts: [{ text }] }, finishReason: "STOP" }],
       })),
-    )) as typeof fetch;
+    );
+  }) as typeof fetch;
 }
 function restoreAi() {
   globalThis.fetch = realFetch;
+  // Circuit breaker modulda saqlanadi — testlar bir-biriga ta'sir qilmasin.
+  resetAiBreakers();
   Deno.env.delete("AI_API_KEY");
 }
 /** Oddiy matnli AI javobi (ustoz rejimi) uchun stub. */

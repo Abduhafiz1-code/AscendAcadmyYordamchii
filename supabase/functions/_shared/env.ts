@@ -68,3 +68,57 @@ export function webhookSecret(): string | undefined {
 export function workerSecret(): string | undefined {
   return env("WORKER_SECRET");
 }
+
+// --------------------------------------------------------------------- zaxira AI
+// Groq — Gemini ishlamaganda ishlatiladigan zaxira. Model nomlari kodda qotirilmaydi:
+// har biri secret orqali almashtiriladi. Standart qiymatlar Groq hujjatidagi
+// amaldagi modellar (2026-yil noyabr): openai/gpt-oss-120b, qwen/qwen3.8-27b (rasm),
+// whisper-large-v3-turbo (ovoz).
+
+export interface GroqConfig {
+  apiKey: string;
+  model: string;
+  visionModel: string;
+  audioModel: string;
+  baseUrl: string;
+}
+
+export function groqConfig(): GroqConfig | null {
+  const apiKey = env("GROQ_API_KEY");
+  if (!apiKey) return null;
+  return {
+    apiKey,
+    model: env("GROQ_MODEL") ?? "openai/gpt-oss-120b",
+    visionModel: env("GROQ_VISION_MODEL") ?? "qwen/qwen3.8-27b",
+    audioModel: env("GROQ_AUDIO_MODEL") ?? "whisper-large-v3-turbo",
+    baseUrl: (env("GROQ_BASE_URL") ?? "https://api.groq.com/openai/v1").replace(/\/+$/, ""),
+  };
+}
+
+/** Gemini kaliti bormi (asosiy provayder). */
+export function hasGemini(): boolean {
+  return Boolean(env("AI_API_KEY"));
+}
+
+/** Zaxira AI: sozlama ustun, env faqat standart qiymat beradi. */
+export function fallbackAiEnabled(settingsValue?: boolean | null): boolean {
+  if (settingsValue !== undefined && settingsValue !== null) return Boolean(settingsValue);
+  const raw = (env("FALLBACK_AI_ENABLED") ?? "true").toLowerCase();
+  return raw !== "0" && raw !== "false" && raw !== "off";
+}
+
+/** /health uchun: qiymatlar ko'rsatilmaydi, faqat bor/yo'q. */
+export const SECRET_NAMES = [
+  "TELEGRAM_BOT_TOKEN",
+  "TELEGRAM_WEBHOOK_SECRET",
+  "AI_API_KEY",
+  "GROQ_API_KEY",
+  "ADMIN_TELEGRAM_IDS",
+  "WORKER_SECRET",
+  "SUPABASE_URL",
+  "SUPABASE_SERVICE_ROLE_KEY",
+] as const;
+
+export function secretStatus(): { name: string; present: boolean }[] {
+  return SECRET_NAMES.map((name) => ({ name, present: Boolean(env(name)) }));
+}

@@ -146,9 +146,14 @@ export function extractDue(text: string, now = new Date()): { text: string; due:
       "i",
     ),
   );
-  if (clockOnly) {
+  if (clockOnly && clockOnly.index !== undefined) {
+    // "juma kuni soat 18:00 gacha" — hafta kuni bor, shuning uchun faqat vaqt
+    // o'zi muddat hisoblanmaydi (quyidagi hafta kuni qoidasi ishlaydi).
+    const beforeClock = text.slice(0, clockOnly.index);
+    const hasWeekday = /\b(dushanba|seshanba|chorshanba|payshanba|juma|shanba|yakshanba|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i
+      .test(beforeClock);
     const { hour, minute } = timeFromMatch(clockOnly, 1);
-    if (hour <= 23 && minute <= 59) {
+    if (!hasWeekday && hour <= 23 && minute <= 59) {
       let due = tashkentDateAt(0, hour, minute, now);
       if (due.getTime() <= now.getTime()) due = tashkentDateAt(1, hour, minute, now);
       return { text: tidy(text.replace(clockOnly[0], " ")), due };
@@ -223,10 +228,14 @@ export function extractDue(text: string, now = new Date()): { text: string; due:
   }
 
   // 9) "3 kun", "2 kunda", "6 soat ichida".
+  //    "kuniga 2 soat mashq qiling" — takrorlanish, muddat emas.
   const relative = text.match(/\b(\d{1,3})\s*(soat|kun|hafta)(?:dan|da|ga|gacha|kungacha|ichida)?\b/i);
-  if (relative) {
-    const due = parseDue(`${relative[1]} ${relative[2]}`, now);
-    if (due) return { text: tidy(text.replace(relative[0], " ")), due };
+  if (relative && relative.index !== undefined) {
+    const before = text.slice(0, relative.index);
+    if (!/kuniga\s*$/i.test(before)) {
+      const due = parseDue(`${relative[1]} ${relative[2]}`, now);
+      if (due) return { text: tidy(text.replace(relative[0], " ")), due };
+    }
   }
 
   const englishRelative = text.match(/\bin\s+(\d{1,3})\s*(hours?|days?|weeks?)\b/i);

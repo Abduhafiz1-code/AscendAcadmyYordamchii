@@ -16,6 +16,21 @@ export interface TgChat {
   is_forum?: boolean;
 }
 
+export interface TgChatMember {
+  status: "creator" | "administrator" | "member" | "restricted" | "left" | "kicked";
+  user: TgUser;
+  is_member?: boolean;
+}
+
+/** Guruh superguruhga aylanganda yoki bot chiqarilganda keladigan xizmat update'i. */
+export interface TgChatMemberUpdated {
+  chat: TgChat;
+  from: TgUser;
+  date: number;
+  old_chat_member: TgChatMember;
+  new_chat_member: TgChatMember;
+}
+
 export interface TgFile {
   file_id: string;
   file_unique_id: string;
@@ -45,6 +60,8 @@ export interface TgMessage {
   media_group_id?: string;
   media_group_file_ids?: string[];
   media_group_message_ids?: number[];
+  /** Guruh superguruhga aylanganda eski chat ID si. */
+  migrate_to_chat_id?: number;
   voice?: TgFile;
   audio?: TgFile;
   video?: TgFile;
@@ -69,6 +86,7 @@ export interface TgUpdate {
   message?: TgMessage;
   edited_message?: TgMessage;
   callback_query?: TgCallbackQuery;
+  my_chat_member?: TgChatMemberUpdated;
 }
 
 export interface TgInlineButton {
@@ -97,7 +115,10 @@ export type SubmissionStatus =
   | "manual"
   | "graded"
   | "missed"
-  | "rejected";
+  | "rejected"
+  | "needs_resubmit"
+  | "needs_teacher"
+  | "pending_ai";
 export type Period = "week" | "month" | "all";
 export type TopicKind = "tasks" | "self_study" | "staff" | "questions";
 /** Guruh bo'limi turi: bot shunga qarab ish tutadi. */
@@ -151,6 +172,14 @@ export interface SettingsRow {
   ai_tutor_per_day: number;
   /** AI bahosiga avtomatik ishonish uchun minimal ishonch (0–1). */
   ai_min_confidence: number;
+  /** Qo'lyozma rasmini baholash uchun minimal o'qilish ishonchi (0–1). */
+  min_legibility: number;
+  /** Ovozli javobni baholash uchun minimal ishonch (0–1). */
+  min_audio_confidence: number;
+  /** Rasm/ovoz qaytadan so'raladigan urinishlar soni. */
+  max_resubmit_attempts: number;
+  /** Gemini ishlamasa Groq zaxirasiga o'tish. */
+  fallback_ai_enabled: boolean;
   ai_enabled: boolean;
   ai_model: string | null;
   last_penalty_day: string | null;
@@ -193,10 +222,18 @@ export interface SubmissionRow {
   media_message_ids?: number[];
   file_name: string | null;
   status: SubmissionStatus;
+  /** Ovoz/rasm AI tomonidan qanday o'qilgani (o'quvchiga ko'rsatiladi). */
+  transcript: string | null;
   ai_score: number | null;
   ai_feedback: string | null;
   ai_confidence: number | null;
   ai_model: string | null;
+  /** Javob bergan provayder: gemini | groq. */
+  ai_provider: string | null;
+  /** AI urinishlari soni (navbatda qayta urinish uchun). */
+  attempts: number;
+  /** `pending_ai` holatida keyingi urinish vaqti. */
+  ai_retry_at: string | null;
   final_score: number | null;
   reviewed_by: number | null;
   reviewed_at: string | null;

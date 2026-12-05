@@ -89,6 +89,14 @@ export function gradeKeyboard(submissionId: number): TgReplyMarkup {
   return inline(rows);
 }
 
+/** O'rta ishonchli o'qilgan matnni tasdiqlash: "shunday o'qidim, to'g'rimi?". */
+export function readConfirmKeyboard(submissionId: number): TgReplyMarkup {
+  return inline([[
+    { text: "✅ To'g'ri", callback_data: `lg:${submissionId}:ok` },
+    { text: "✏️ Tuzataman", callback_data: `lg:${submissionId}:fix` },
+  ]]);
+}
+
 export function pendingKeyboard(userId: number): TgReplyMarkup {
   return inline([[
     { text: "✅ Tasdiqlash", callback_data: `ap:${userId}` },
@@ -108,6 +116,7 @@ export function panelKeyboard(isAdmin = false): TgReplyMarkup {
     }],
     [{ text: "📈 Statistika", callback_data: "p:stats" }],
     [{ text: "⚙️ Sozlamalar", callback_data: "p:settings" }],
+    [{ text: "🩺 Sog'liq tekshiruvi", callback_data: "p:health" }],
     [{ text: "📢 Hammaga xabar", callback_data: "p:broadcast" }],
   ];
   if (isAdmin) {
@@ -131,7 +140,10 @@ export function settingsKeyboard(): TgReplyMarkup {
     [{ text: "🧾 Qo'shimcha vazifa muddati (soat)", callback_data: "s:remedial" }],
     [{ text: "🤖 AI ustoz kunlik limiti", callback_data: "s:aiquota" }],
     [{ text: "🤖 AI yoqish / o'chirish", callback_data: "s:ai_toggle" }],
+    [{ text: "🛡 Zaxira AI (Groq)", callback_data: "s:fallback_toggle" }],
     [{ text: "🎚 AI ishonch chegarasi (%)", callback_data: "s:aiconf" }],
+    [{ text: "✍️ Qo'lyozma ishonch chegarasi (%)", callback_data: "s:legibility" }],
+    [{ text: "🎤 Ovoz ishonch chegarasi (%)", callback_data: "s:audioconf" }],
     [{ text: "⬅️ Panel", callback_data: "p:root" }],
   ]);
 }

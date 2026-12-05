@@ -354,7 +354,10 @@ export const T = {
     "🧾 Qo'shimcha vazifa muddati: <b>{{remedial}} soat</b>\n" +
     "🤖 AI ustoz kunlik limiti: <b>{{aiLimit}}</b> ta\n" +
     "🤖 AI holati: <b>{{aiState}}</b>\n" +
+    "🛡 Zaxira AI (Groq): <b>{{fallbackState}}</b>\n" +
     "🎚 AI ishonch chegarasi: <b>{{aiConf}}%</b> (past bo'lsa ustoz tekshiradi)\n" +
+    "✍️ Qo'lyozma ishonch chegarasi: <b>{{legibility}}%</b>\n" +
+    "🎤 Ovoz ishonch chegarasi: <b>{{audioConf}}%</b>\n" +
     "🕐 Vaqt mintaqasi: {{tz}}",
   askValue: "Yangi qiymatni yuboring (/bekor — bekor qilish):",
   valueSaved: "✅ Saqlandi.",
@@ -431,6 +434,43 @@ export const T = {
     "🏆 <b>Haftalik reyting</b> · {{range}}\n\nO'z o'rningizni ko'rish uchun botda /reyting ni bosing.",
   bonusNudge:
     "🌙 <b>Bugun zo'r ishladingiz!</b>\n\nYana mashq qilmoqchimisiz? Botdan qo'shimcha vazifa oling va ball to'plang.",
+
+  // --- javob qabul qilindi / qayta urinish (AI ishonchi) ---
+  dmAccepted:
+    "📬 <b>Javobingiz qabul qilindi</b>\n📝 {{task}}\n\n" +
+    "🤖 AI hozircha band — tekshiruv biroz kechikadi. Natija shu yerga keladi.",
+  dmAudioTooShort:
+    "🎤 <b>Ovoz juda qisqa</b>\n\nIltimos, 30–60 soniya gapirib qaytadan yuboring — " +
+    "juda qisqa yozuvni baholab bo'lmaydi.",
+  dmAudioUnclear:
+    "🎤 <b>Ovoz aniq eshitilmadi</b>\n\nTinch joyda, telefonni og'izga yaqin tutib, " +
+    "30–60 soniya gapirib qaytadan yuboring.",
+  dmImageUnclear:
+    "🖼 <b>Rasm aniq o'qilmadi</b>\n\nYorug'likda, daftarni tekis qo'yib, bitta sahifani " +
+    "bitta rasmga oling va qaytadan yuboring. Rasmni «Fayl» sifatida yuborsangiz sifat " +
+    "yaxshiroq bo'ladi.",
+  dmReadBack: "🤔 <b>Men shunday o'qidim:</b>\n<i>{{transcript}}</i>\n\nTo'g'rimi?",
+  dmReadOk: "✅ <b>Matn tasdiqlandi.</b> Baho shu chatda qoladi — xatolaringiz keyingi safar hisobga olinadi.",
+  dmReadFix:
+    "✏️ Mayli. Javobingizni qaytadan yuboring — aniqroq rasm, ovoz yoki matn bilan. " +
+    "Yangisini baholayman.",
+  dmClosedStaff:
+    "ℹ️ <b>{{name}}</b> botga yozmagan (yoki botni bloklagan) — natija yetkazilmadi. " +
+    "O'quvchi botga bir marta /start bosishi kerak.",
+
+  // --- /health ---
+  healthTitle: "🩺 <b>Bot sog'ligi</b>",
+  healthSchemaOk: "✅ <b>Baza sxemasi:</b> mos",
+  healthSchemaBad: "❌ <b>Baza sxemasi:</b> {{detail}}",
+  healthSecrets: "🔑 <b>Secret'lar</b>\n{{list}}",
+  healthWebhook:
+    "🔗 <b>Webhook</b>\n{{url}}\nXato: {{error}}\nKutayotgan update: <b>{{pending}}</b>",
+  healthAi: "🤖 <b>AI provayderlar</b>\n{{list}}",
+  healthUpdates: "📨 Oxirgi 24 soat: <b>{{total}}</b> update · xato: <b>{{failed}}</b>",
+  healthGroups: "👥 <b>Guruhlar</b>\n{{list}}",
+  healthHint:
+    "Muvaffaqiyatsiz tekshiruv bo'lsa: Supabase → Edge Functions → telegram loglarini ko'ring, " +
+    "`supabase db push` ni ishga tushiring.",
 } as const;
 
 export function fill(template: string, values: Record<string, string | number>): string {

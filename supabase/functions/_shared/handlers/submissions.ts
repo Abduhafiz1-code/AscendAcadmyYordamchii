@@ -1,5 +1,11 @@
-import { AiError, type GradeResult, gradeSubmission, transcribeAudio } from "../ai.ts";
-import { aiConfig } from "../env.ts";
+import {
+  AiError,
+  type GradeResult,
+  gradeSubmission,
+  readHandwriting,
+  transcribeAudio,
+} from "../ai.ts";
+import { aiConfig, fallbackAiEnabled } from "../env.ts";
 import { type AppContext, notifyStaff } from "../context.ts";
 import { decideGrade } from "../logic/decide.ts";
 import { docxToText } from "../logic/docx.ts";
@@ -11,21 +17,27 @@ import {
   isPlainTextMime,
   resolveMime,
 } from "../logic/mime.ts";
+import { reportCriticalError } from "../logic/alerts.ts";
 import { clampScore, pointsKindForTask } from "../logic/points.ts";
 import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
 import {
   extractContent,
+  isForbidden,
   MediaTooLargeError,
   REACTION,
   reactionForScore,
   toBase64,
 } from "../telegram.ts";
-import { bonusTaskKeyboard, gradeKeyboard, startBotKeyboard } from "../ui.ts";
+import { bonusTaskKeyboard, gradeKeyboard, readConfirmKeyboard, startBotKeyboard } from "../ui.ts";
 import type { ExtractedContent } from "../telegram.ts";
 import type { SubmissionRow, TaskRow, TgReplyMarkup, UserRow } from "../types.ts";
 
 export const MAX_ATTEMPTS = 5;
+/** AI qayta urinishlari soni (ikki provayder ham ishlamaganda). */
+export const MAX_AI_ATTEMPTS = 3;
 const MAX_TEXT_CHARS = 8000;
+/** Muddatli qayta urinish: 1-urinish 2 daqiqa, keyin 5, 10. */
+const AI_RETRY_MINUTES = [2, 5, 10];
 
 /** Jarima chegarasi (foizda): shundan past natija qo'shimcha vazifa beradi. */
 export function penaltyPercent(ctx: AppContext): number {
@@ -39,23 +51,50 @@ export function belowThreshold(ctx: AppContext, score: number): boolean {
   return score * 10 < penaltyPercent(ctx);
 }
 
-type Prepared =
-  | {
-    ok: true;
-    text: string;
-    media: { mimeType: string; base64: string }[];
-    /** Ovoz matnga ko'chirilmadi — baholash xatosida sababga qo'shiladi. */
-    transcriptionFailed?: boolean;
-  }
-  | { ok: false; reason: "too_large" | "unsupported" | "download_failed" | "heic" };
+function minLegibility(ctx: AppContext): number {
+  const value = Number(ctx.settings.min_legibility ?? 0.55);
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.55;
+}
+
+function minAudioConfidence(ctx: AppContext): number {
+  const value = Number(ctx.settings.min_audio_confidence ?? 0.5);
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.5;
+}
+
+type PreparedFailReason =
+  | "too_large"
+  | "unsupported"
+  | "download_failed"
+  | "heic"
+  | "audio_short";
+
+interface PreparedOk {
+  ok: true;
+  text: string;
+  media: { mimeType: string; base64: string }[];
+  /** Ovoz matnga ko'chirilmadi — baholash xatosida sababga qo'shiladi. */
+  transcriptionFailed?: boolean;
+  /** Ovoz sifatiga ishonch (0–1). */
+  audioQuality?: number;
+  isAudio?: boolean;
+  imageCount?: number;
+}
+
+type Prepared = PreparedOk | { ok: false; reason: PreparedFailReason };
 
 /**
  * O'quvchi javobini AI uchun tayyorlaydi: matn, rasm, ovoz, video, PDF hammasi.
- * Qo'llab-quvvatlanmaydigan formatlar (docx, zip, ...) ustozga yuboriladi.
+ * Qo'llab-quvvatlanmaydigan formatlar (zip, heic) ustozga yuboriladi.
  */
 async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promise<Prepared> {
   let text = content.text;
   const media: { mimeType: string; base64: string }[] = [];
+  const isAudio = content.contentType === "voice" || content.contentType === "audio";
+
+  // 5 soniyadan qisqa ovozda javob bo'lmaydi: AI chaqirilmaydi.
+  if (isAudio && content.duration !== null && content.duration !== undefined) {
+    if (content.duration < 5) return { ok: false, reason: "audio_short" };
+  }
 
   if (!content.fileId) {
     return text ? { ok: true, text, media } : { ok: false, reason: "unsupported" };
@@ -92,25 +131,62 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
     return { ok: false, reason: "download_failed" };
   }
 
-  // Ovozli xabarni avval alohida transkripsiya modeli bilan yozuvga aylantiramiz.
-  // Asl audio ham baholovchiga qoladi: speaking topshirig'ida talaffuzni tekshirish uchun kerak.
+  // Ovozli xabarni avval transkripsiya modeli bilan yozuvga aylantiramiz.
+  // Asl audio ham baholovchiga qoladi: speaking topshirig'ida talaffuz uchun kerak.
   let transcriptionFailed = false;
-  if ((content.contentType === "voice" || content.contentType === "audio") && media.length > 0) {
+  let audioQuality: number | undefined;
+  if (isAudio && media.length > 0) {
     try {
       const transcript = await transcribeAudio({
         ...media[0],
         settingsModel: ctx.settings.ai_model,
+        allowFallback: fallbackAiEnabled(ctx.settings.fallback_ai_enabled),
       });
+      audioQuality = transcript.audioQuality;
       text = `${text}${text ? "\n\n" : ""}Ovozdan olingan matn:\n${transcript.text}`;
     } catch (error) {
-      // Transkripsiya xatosi topshiriqni yo'qotmasin; eski multimodal baholash davom etadi.
-      // Ikkala urinish ham ishlamasa, baholash xatosida sabab ustozga ko'rinadi.
+      // Transkripsiya xatosi topshiriqni yo'qotmasin; multimodal baholash davom etadi.
       transcriptionFailed = true;
       console.error("ovoz transkripsiyasi bajarilmadi; audio bevosita baholanadi", error);
     }
   }
 
-  return { ok: true, text: text.slice(0, MAX_TEXT_CHARS), media, transcriptionFailed };
+  return {
+    ok: true,
+    text: text.slice(0, MAX_TEXT_CHARS),
+    media,
+    transcriptionFailed,
+    audioQuality,
+    isAudio,
+    imageCount: media.filter((item) => item.mimeType.startsWith("image/")).length,
+  };
+}
+
+/** Saqlangan javobni qayta baholash uchun (worker navbati) fayllarni qayta yuklaydi. */
+async function prepareStoredAnswer(
+  ctx: AppContext,
+  submission: SubmissionRow,
+): Promise<Prepared> {
+  const fileIds = (submission.media_file_ids?.length
+    ? submission.media_file_ids
+    : submission.file_id
+    ? [submission.file_id]
+    : []).filter(Boolean);
+  if (fileIds.length === 0) {
+    const text = (submission.text_content ?? "").trim();
+    return text ? { ok: true, text, media: [] } : { ok: false, reason: "unsupported" };
+  }
+  const isPhoto = submission.content_type === "photo";
+  const content: ExtractedContent = {
+    contentType: submission.content_type as ExtractedContent["contentType"],
+    text: submission.text_content ?? "",
+    fileId: fileIds[0],
+    fileName: submission.file_name,
+    mimeType: isPhoto ? "image/jpeg" : resolveMime(null, submission.file_name),
+    fileSize: null,
+    mediaFileIds: fileIds,
+  };
+  return await prepareAnswer(ctx, content);
 }
 
 async function taskMedia(ctx: AppContext, task: TaskRow) {
@@ -141,8 +217,8 @@ async function trackOf(ctx: AppContext, task: TaskRow): Promise<string | null> {
 
 /**
  * O'quvchiga natijani SHAXSIY chatda yuboradi (guruh toza qoladi).
- * Agar o'quvchi botga hali /start bosmagan bo'lsa, guruhda bir marta (3 kunda bir martadan
- * ko'p emas) "botni ishga tushiring" tugmasi ko'rsatiladi.
+ * Bot bloklangan yoki o'quvchi /start bosmagan bo'lsa, guruhda bir marta (3 kunda
+ * bir martadan ko'p emas) "botni ishga tushiring" tugmasi ko'rsatiladi.
  */
 export async function dmStudent(
   ctx: AppContext,
@@ -163,6 +239,14 @@ export async function dmStudent(
       student.id,
       error instanceof Error ? error.message : error,
     );
+    // 403 — kutilgan holat: o'quvchi botni bloklagan yoki /start bosmagan.
+    if (isForbidden(error) && student.dm_open) {
+      await ctx.db.updateUser(student.id, { dm_open: false });
+      void notifyStaff(
+        ctx,
+        fill(T.dmClosedStaff, { name: esc(student.full_name ?? "O'quvchi") }),
+      ).catch(() => undefined);
+    }
   }
   if (student.dm_open) await ctx.db.updateUser(student.id, { dm_open: false });
 
@@ -220,7 +304,7 @@ function answerKeyBlock(task: TaskRow): string {
   return key ? `\n\n${fill(T.dmAnswerKey, { key: esc(truncate(key, 800)) })}` : "";
 }
 
-/** Bitta vazifa uchun eng yaxshi ball saqlanadi: qayta topshirish ballni faqat oshirishi mumkin. */
+/** Bitta vazifa uchun eng yaxshi ball saqlanadi: qayta topshirish ballni faqat oshiradi. */
 async function awardBest(
   ctx: AppContext,
   input: Parameters<AppContext["db"]["upsertPointEvent"]>[0] & { task_id: number },
@@ -282,6 +366,7 @@ export async function forwardToStaff(
     name: esc(student.full_name ?? "O'quvchi"),
     task: esc(truncate(task.title ?? task.prompt, 70)),
   }) + `\n\n📌 Sabab: ${reason}\n🆔 Topshiriq #${submission.id}` +
+    (submission.file_name ? `\n📎 ${esc(truncate(submission.file_name, 40))}` : "") +
     (ai
       ? `\n🤖 AI taklifi: <b>${fmtPoints(ai.score)}</b>/10 (${Math.round(ai.confidence * 100)}%)`
       : "");
@@ -351,6 +436,7 @@ async function markManual(
         ai_feedback: ai.feedback,
         ai_confidence: ai.confidence,
         ai_model: ai.model,
+        ai_provider: ai.provider,
       }
       : {}),
   });
@@ -359,10 +445,284 @@ async function markManual(
   await forwardToStaff(ctx, submission, task, student, reason, ai);
 }
 
+/** O'quvchi javobni qayta yuborishi so'raladi (past ishonch: rasm/ovoz o'qilmadi). */
+async function askResubmit(
+  ctx: AppContext,
+  submission: SubmissionRow,
+  task: TaskRow,
+  student: UserRow,
+  reason: "image" | "audio",
+  detail: string,
+): Promise<void> {
+  const max = Number(ctx.settings.max_resubmit_attempts ?? 2);
+  const used = Math.max(0, (await ctx.db.attemptsFor(task.id, student.id)) - 1);
+  await ctx.db.updateSubmission(submission.id, {
+    status: "needs_resubmit",
+    ai_feedback: detail.slice(0, 500),
+  });
+  if (used >= max) {
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      `${reason === "image" ? "Rasm" : "Ovoz"} ${max + 1} urinishda ham aniq o'qilmadi`,
+    );
+    return;
+  }
+  await sendToStudent(
+    ctx,
+    submission,
+    reason === "image" ? T.dmImageUnclear : T.dmAudioUnclear,
+  );
+}
+
+/** AI navbatiga qo'yish: worker keyinroq qayta baholaydi. */
+async function enqueueAi(
+  ctx: AppContext,
+  submission: SubmissionRow,
+  task: TaskRow,
+  student: UserRow,
+  reason: string,
+): Promise<boolean> {
+  const attempts = Math.max(0, Number(submission.attempts ?? 0)) + 1;
+  if (attempts >= MAX_AI_ATTEMPTS) return false;
+  const delay = AI_RETRY_MINUTES[Math.min(attempts - 1, AI_RETRY_MINUTES.length - 1)];
+  await ctx.db.updateSubmission(submission.id, {
+    status: "pending_ai",
+    attempts,
+    ai_retry_at: new Date(Date.now() + delay * 60_000).toISOString(),
+    ai_feedback: reason.slice(0, 500),
+  });
+  await sendToStudent(ctx, submission, fill(T.dmAccepted, { task: taskLabel(task) }));
+  return true;
+}
+
 export interface SubmissionOptions {
   /** Muddat o'tganda yoki "topshira olmadim" bosilganda majburiy ustozga yuborish. */
   forceManual?: boolean;
   forceManualReason?: string;
+}
+
+/**
+ * Tayyorlangan javobni baholaydi va natijani yetkazadi.
+ * Worker ham (navbatdan) shu funksiyadan foydalanadi — `ctx.message` shart emas.
+ */
+export async function gradeAndDeliver(
+  ctx: AppContext,
+  submission: SubmissionRow,
+  task: TaskRow,
+  student: UserRow,
+  prepared: PreparedOk,
+): Promise<void> {
+  const react = (emoji: string | null) =>
+    ctx.tg.reactSafe(Number(submission.chat_id ?? task.chat_id ?? ctx.chatId), submission.message_id ?? undefined, emoji);
+
+  let answerText = prepared.text;
+  let transcript: string | null = null;
+
+  // 4.3) Qo'lyozma: avval faqat o'qish, keyin baholash. O'qilmagan rasm baholanmaydi.
+  if ((prepared.imageCount ?? 0) > 0 && prepared.media.length > 0) {
+    try {
+      const read = await readHandwriting({
+        media: prepared.media,
+        text: prepared.text,
+        settingsModel: ctx.settings.ai_model,
+        allowFallback: fallbackAiEnabled(ctx.settings.fallback_ai_enabled),
+      });
+      transcript = read.transcript || null;
+      if (transcript) answerText = `${answerText}\n\nRasmdan o'qilgan matn:\n${transcript}`;
+      const legibility = read.legibility;
+      if (legibility < minLegibility(ctx)) {
+        await askResubmit(
+          ctx,
+          submission,
+          task,
+          student,
+          "image",
+          `Rasm ishonchi past (${Math.round(legibility * 100)}%)`,
+        );
+        return;
+      }
+      await ctx.db.updateSubmission(submission.id, {
+        transcript: transcript?.slice(0, 6000) ?? null,
+      });
+    } catch (error) {
+      const reason = error instanceof AiError ? error.reason : String(error);
+      console.error("qo'lyozma o'qilmadi", reason);
+      await markManual(
+        ctx,
+        submission,
+        task,
+        student,
+        `Rasmni o'qishda xato: ${reason.slice(0, 160)}`,
+      );
+      return;
+    }
+  }
+
+  // 4.4) Ovoz sifati past bo'lsa baholanmaydi.
+  if (prepared.isAudio && prepared.audioQuality !== undefined) {
+    if (prepared.audioQuality < minAudioConfidence(ctx)) {
+      await askResubmit(
+        ctx,
+        submission,
+        task,
+        student,
+        "audio",
+        `Ovoz sifati past (${Math.round(prepared.audioQuality * 100)}%)`,
+      );
+      return;
+    }
+  } else if (prepared.isAudio && prepared.transcriptionFailed) {
+    await askResubmit(ctx, submission, task, student, "audio", "Ovoz matnga ko'chirilmadi");
+    return;
+  }
+
+  let result: GradeResult;
+  try {
+    result = await gradeSubmission({
+      task,
+      studentName: student.full_name ?? "O'quvchi",
+      answerText,
+      media: prepared.media,
+      taskMedia: await taskMedia(ctx, task),
+      track: await trackOf(ctx, task),
+      settingsModel: ctx.settings.ai_model,
+      allowFallback: fallbackAiEnabled(ctx.settings.fallback_ai_enabled),
+    });
+  } catch (error) {
+    const detail = error instanceof AiError
+      ? error.reason
+      : error instanceof Error
+      ? error.message
+      : String(error);
+    console.error("AI baholashda xato", detail);
+    if (error instanceof AiError && error.allFailed) {
+      await reportCriticalError(error, `AI baholash (topshiriq #${submission.id})`, {
+        chatId: submission.chat_id ?? undefined,
+        userId: Number(student.tg_id),
+        extra: `submission=${submission.id}`,
+      });
+      if (await enqueueAi(ctx, submission, task, student, detail)) return;
+    }
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      `AI javob bera olmadi: ${detail.slice(0, 200)}`,
+    );
+    return;
+  }
+
+  // Qo'l yozuvini zaxira AI baholamaydi (4.3.5): ustoz tekshiradi.
+  if ((prepared.imageCount ?? 0) > 0 && result.provider === "groq") {
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      "Qo'lyozma zaxira AI bilan baholanmadi — ustoz tekshirsin",
+      result,
+    );
+    return;
+  }
+
+  const decision = decideGrade({
+    kind: task.kind,
+    score: result.score,
+    confidence: result.confidence,
+    done: result.done,
+    settings: ctx.settings,
+    minConfidence: Number(ctx.settings.ai_min_confidence ?? 0.55),
+    pointsMode: task.points_mode,
+    fixedPoints: task.fixed_points,
+  });
+
+  if (!result.done || belowThreshold(ctx, result.score)) {
+    await issueRemedialTask(ctx, task, student);
+  }
+
+  if (decision.type === "manual") {
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      "AI ishonchi past — ustoz tasdiqlasin",
+      result,
+    );
+    return;
+  }
+
+  await ctx.db.updateSubmission(submission.id, {
+    status: decision.status,
+    ai_score: result.score,
+    ai_feedback: result.feedback,
+    ai_confidence: result.confidence,
+    ai_model: result.model,
+    ai_provider: result.provider,
+    final_score: decision.finalScore,
+    graded_at: new Date().toISOString(),
+    ...(transcript ? { transcript: transcript.slice(0, 6000) } : {}),
+  });
+
+  const points = await awardBest(ctx, {
+    user_id: student.id,
+    kind: pointsKindForTask(task.kind),
+    points: decision.points,
+    task_id: task.id,
+    submission_id: submission.id,
+    note: task.kind === "self_study" || task.kind === "bot" ? "AI: bajarildi" : "AI bahosi",
+  });
+
+  let text: string;
+  if (decision.type === "fixed") {
+    text = decision.awarded
+      ? fill(T.dmFixed, {
+        task: taskLabel(task),
+        points: fmtPoints(points),
+        feedback: esc(result.feedback),
+      })
+      : fill(T.dmFixedNot, { task: taskLabel(task), feedback: esc(result.feedback) });
+  } else {
+    text = fill(T.dmScore, {
+      task: taskLabel(task),
+      score: fmtPoints(decision.points),
+      feedback: esc(result.feedback),
+    });
+  }
+  // Talaffuz haqida izoh faqat audioni eshitgan modeldan; zaxira rejimda aniq aytiladi.
+  if (result.provider === "groq" && (prepared.isAudio || transcript)) {
+    text += `\n\nℹ️ Talaffuz bahosi berilmadi — javob zaxira AI bilan matn bo'yicha baholandi.`;
+  }
+  text += answerKeyBlock(task);
+
+  const showBonus = ctx.settings.ai_enabled && task.kind !== "bot";
+  const mediumConfidence = result.confidence < Math.min(1, minLegibility(ctx) + 0.25);
+  if (transcript && mediumConfidence) {
+    // O'rta ishonch: "men shunday o'qidim" — o'quvchi tasdiqlaydi yoki qayta yuboradi.
+    text = `${text}\n\n${fill(T.dmReadBack, { transcript: esc(truncate(transcript, 700)) })}`;
+  }
+  await dmStudent(ctx, student, text, {
+    markup: transcript && mediumConfidence
+      ? readConfirmKeyboard(submission.id)
+      : showBonus
+      ? bonusTaskKeyboard()
+      : undefined,
+    nudgeIn: submission.chat_id
+      ? {
+        chatId: Number(submission.chat_id),
+        threadId: submission.thread_id,
+        replyTo: submission.message_id ?? null,
+      }
+      : undefined,
+  });
+
+  // Guruhda faqat reaksiya.
+  if (decision.type === "fixed" && !decision.awarded) await react(REACTION.think);
+  else await react(reactionForScore(decision.type === "auto" ? decision.points : 0));
 }
 
 /**
@@ -436,7 +796,7 @@ export async function handleSubmission(
   }
 
   const config = aiConfig(ctx.settings.ai_model);
-  if (!config) {
+  if (!config && !fallbackAiEnabled(ctx.settings.fallback_ai_enabled)) {
     await markManual(ctx, submission, task, student, "AI sozlanmagan (AI_API_KEY yo'q)");
     return;
   }
@@ -449,10 +809,15 @@ export async function handleSubmission(
     if (prepared.reason === "heic") {
       await dmStudent(ctx, student, T.dmHeicAsk, { nudgeIn });
     }
+    if (prepared.reason === "audio_short") {
+      await dmStudent(ctx, student, T.dmAudioTooShort, { nudgeIn });
+    }
     const reason = prepared.reason === "too_large"
       ? "Fayl 14 MB dan katta"
       : prepared.reason === "heic"
       ? "HEIC rasm — AI o'qiy olmaydi (JPG/PNG kerak)"
+      : prepared.reason === "audio_short"
+      ? "Ovoz 5 soniyadan qisqa"
       : prepared.reason === "unsupported"
       ? "AI bu fayl formatini o'qiy olmaydi"
       : "Faylni yuklab bo'lmadi";
@@ -460,109 +825,7 @@ export async function handleSubmission(
     return;
   }
 
-  let result: GradeResult;
-  try {
-    result = await gradeSubmission({
-      task,
-      studentName: student.full_name ?? "O'quvchi",
-      answerText: prepared.text,
-      media: prepared.media,
-      taskMedia: await taskMedia(ctx, task),
-      track: await trackOf(ctx, task),
-      settingsModel: ctx.settings.ai_model,
-    });
-  } catch (error) {
-    const detail = error instanceof AiError
-      ? error.reason
-      : error instanceof Error
-      ? error.message
-      : String(error);
-    console.error("AI baholashda xato", error);
-    await markManual(
-      ctx,
-      submission,
-      task,
-      student,
-      `AI javob bera olmadi: ${detail.slice(0, 200)}` +
-        (prepared.transcriptionFailed ? " (ovoz matnga ko'chirilmadi)" : "") +
-        " — ustoz tekshirsin",
-    );
-    return;
-  }
-
-  const decision = decideGrade({
-    kind: task.kind,
-    score: result.score,
-    confidence: result.confidence,
-    done: result.done,
-    settings: ctx.settings,
-    minConfidence: Number(ctx.settings.ai_min_confidence ?? 0.55),
-    pointsMode: task.points_mode,
-    fixedPoints: task.fixed_points,
-  });
-
-  if (!result.done || belowThreshold(ctx, result.score)) {
-    await issueRemedialTask(ctx, task, student);
-  }
-
-  if (decision.type === "manual") {
-    await markManual(
-      ctx,
-      submission,
-      task,
-      student,
-      "AI ishonchi past — ustoz tasdiqlasin",
-      result,
-    );
-    return;
-  }
-
-  await ctx.db.updateSubmission(submission.id, {
-    status: decision.status,
-    ai_score: result.score,
-    ai_feedback: result.feedback,
-    ai_confidence: result.confidence,
-    ai_model: result.model,
-    final_score: decision.finalScore,
-    graded_at: new Date().toISOString(),
-  });
-
-  const points = await awardBest(ctx, {
-    user_id: student.id,
-    kind: pointsKindForTask(task.kind),
-    points: decision.points,
-    task_id: task.id,
-    submission_id: submission.id,
-    note: task.kind === "self_study" || task.kind === "bot" ? "AI: bajarildi" : "AI bahosi",
-  });
-
-  let text: string;
-  if (decision.type === "fixed") {
-    text = decision.awarded
-      ? fill(T.dmFixed, {
-        task: taskLabel(task),
-        points: fmtPoints(points),
-        feedback: esc(result.feedback),
-      })
-      : fill(T.dmFixedNot, { task: taskLabel(task), feedback: esc(result.feedback) });
-  } else {
-    text = fill(T.dmScore, {
-      task: taskLabel(task),
-      score: fmtPoints(decision.points),
-      feedback: esc(result.feedback),
-    });
-  }
-  text += answerKeyBlock(task);
-
-  const showBonus = ctx.settings.ai_enabled && task.kind !== "bot";
-  await dmStudent(ctx, student, text, {
-    markup: showBonus ? bonusTaskKeyboard() : undefined,
-    nudgeIn,
-  });
-
-  // Guruhda faqat reaksiya.
-  if (decision.type === "fixed" && !decision.awarded) await react(REACTION.think);
-  else await react(reactionForScore(decision.type === "auto" ? decision.points : 0));
+  await gradeAndDeliver(ctx, submission, task, student, prepared);
 }
 
 /** Muddat o'tib javob berilmagan vazifa uchun ustozga xabar. */
@@ -658,6 +921,28 @@ export async function applyTeacherGrade(
   }
 
   return { points };
+}
+
+/** Navbatdagi yoki qayta yuborilgan javob uchun: saqlangan fayllardan qayta baholash. */
+export async function regradeStored(
+  ctx: AppContext,
+  submission: SubmissionRow,
+): Promise<void> {
+  const task = await ctx.db.taskById(submission.task_id);
+  const student = await ctx.db.userById(submission.user_id);
+  if (!task || !student) return;
+  const prepared = await prepareStoredAnswer(ctx, submission);
+  if (!prepared.ok) {
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      `Faylni qayta yuklab bo'lmadi (${prepared.reason})`,
+    );
+    return;
+  }
+  await gradeAndDeliver(ctx, submission, task, student, prepared);
 }
 
 export function taskKindLabel(task: TaskRow): string {

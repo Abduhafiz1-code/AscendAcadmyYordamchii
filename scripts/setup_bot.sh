@@ -5,15 +5,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; source .env; set +a
 
-: "${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN .env da yo'q}"
-: "${TELEGRAM_WEBHOOK_SECRET:?TELEGRAM_WEBHOOK_SECRET .env da yo'q}"
-: "${SUPABASE_URL:?SUPABASE_URL .env da yo'q}"
+: "${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN kerak (.env)}"
+: "${TELEGRAM_WEBHOOK_SECRET:?TELEGRAM_WEBHOOK_SECRET kerak (.env)}"
+: "${SUPABASE_URL:?SUPABASE_URL kerak (.env)}"
 
 API="https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}"
 call() { curl -sS -X POST "${API}/$1" -H 'content-type: application/json' -d "$2"; echo; }
 
 echo "→ webhook"
-call setWebhook "{\"url\":\"${SUPABASE_URL}/functions/v1/telegram\",\"secret_token\":\"${TELEGRAM_WEBHOOK_SECRET}\",\"drop_pending_updates\":true,\"allowed_updates\":[\"message\",\"edited_message\",\"callback_query\"]}"
+call setWebhook "{\"url\":\"${SUPABASE_URL}/functions/v1/telegram\",\"secret_token\":\"${TELEGRAM_WEBHOOK_SECRET}\",\"drop_pending_updates\":true,\"allowed_updates\":[\"message\",\"edited_message\",\"callback_query\",\"my_chat_member\"]}"
 
 echo "→ buyruqlar menyusi (o'quvchilar)"
 call setMyCommands '{"commands":[
@@ -21,18 +21,18 @@ call setMyCommands '{"commands":[
  {"command":"natijam","description":"Ballarim va natijalarim"},
  {"command":"reyting","description":"Leaderboard"},
  {"command":"hafta","description":"Haftalik reyting (rasm)"},
- {"command":"vazifa","description":"Qo'shimcha vazifa olish"},
+ {"command":"vazifa","description":"Qo’shimcha vazifa olish"},
  {"command":"fikr","description":"Fikr yoki taklif yozish"},
- {"command":"qoidalar","description":"Qoidalarni qayta ko'rish"},
+ {"command":"qoidalar","description":"Qoidalarni qayta ko’rish"},
  {"command":"yordam","description":"Yordam"}
 ]}'
 
 echo "→ buyruqlar menyusi (guruh ma'muriyati)"
 call setMyCommands '{"scope":{"type":"all_chat_administrators"},"commands":[
- {"command":"bolim","description":"Bo'lim turini belgilash"},
- {"command":"yonalish","description":"Bo'lim yo'nalishi (speaking, writing...)"},
+ {"command":"bolim","description":"Bo’lim turini belgilash"},
+ {"command":"yonalish","description":"Bo’lim yo’nalishi (speaking, writing...)"},
  {"command":"vazifa","description":"Guruhga vazifa yaratish (matn bilan)"},
- {"command":"oquvchilar","description":"Shu guruh o'quvchilari va reytingi (rasm)"},
+ {"command":"oquvchilar","description":"Shu guruh o’quvchilari va reytingi (rasm)"},
  {"command":"bahola","description":"Topshiriqqa baho (reply)"},
  {"command":"muddat","description":"Vazifa muddati (reply)"},
  {"command":"yopish","description":"Vazifani yopish (reply)"},

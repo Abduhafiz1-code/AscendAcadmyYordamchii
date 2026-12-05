@@ -9,10 +9,11 @@ import { sendLeaderboardCard } from "../_shared/logic/leaderboardCard.ts";
 import { esc, fmtDate, fmtPoints, truncate } from "../_shared/logic/format.ts";
 import { jsonResponse } from "../_shared/runtime.ts";
 import { botApi } from "../_shared/telegram.ts";
+import { processAiQueue } from "../_shared/logic/aiQueue.ts";
 import { fill, T } from "../_shared/texts.ts";
 import type { SettingsRow, UserRow } from "../_shared/types.ts";
 
-type Action = "tick" | "daily" | "weekly" | "all";
+type Action = "tick" | "daily" | "weekly" | "ai" | "all";
 
 async function sendStaff(
   settings: SettingsRow,
@@ -247,6 +248,15 @@ export async function runAction(action: Action): Promise<Record<string, unknown>
   const settings = await database.getSettings();
   const result: Record<string, unknown> = { action };
   if (action === "tick" || action === "all") result.tick = await tick(settings);
+  // 4.5) Ikkala AI ham ishlamagan javoblar navbati — qayta baholash.
+  if (action === "tick" || action === "ai" || action === "all") {
+    try {
+      result.ai = await processAiQueue();
+    } catch (error) {
+      console.error("AI navbati xatosi", error);
+      result.ai = { error: error instanceof Error ? error.message : "unknown" };
+    }
+  }
   if (action === "daily" || action === "all") result.daily = await daily(settings);
   if (action === "weekly" || action === "all") result.weekly = await weekly(settings);
   return result;
@@ -274,7 +284,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
   } catch {
     body = {};
   }
-  const action = body.action === "daily" || body.action === "weekly" || body.action === "all"
+  const action = body.action === "daily" || body.action === "weekly" ||
+      body.action === "ai" || body.action === "all"
     ? body.action
     : "tick";
 

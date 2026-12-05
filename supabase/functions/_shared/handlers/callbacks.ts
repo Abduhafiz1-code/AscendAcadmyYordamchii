@@ -242,6 +242,21 @@ export async function handleCallback(ctx: AppContext): Promise<void> {
       toast = " ";
     } else if (head === "t") {
       toast = await handleTaskAction(ctx, parts);
+    } else if (head === "lg") {
+      // O'rta ishonch bilan o'qilgan matnni tasdiqlash: lg:<submissionId>:ok|fix
+      const submissionId = Number(parts[1]);
+      const submission = Number.isFinite(submissionId)
+        ? await ctx.db.submissionById(submissionId)
+        : null;
+      if (!submission) throw new Error(T.gradeNoSubmission);
+      if (parts[2] === "fix") {
+        await ctx.db.updateSubmission(submission.id, { status: "needs_resubmit" });
+        await editOrSend(ctx, T.dmReadFix);
+        toast = "Qayta yuboring";
+      } else {
+        await editOrSend(ctx, T.dmReadOk);
+        toast = "Rahmat!";
+      }
     } else if (head === "lb") {
       const period = parts[1] === "week" ? "week" : parts[1] === "month" ? "month" : "all";
       const since = period === "week"

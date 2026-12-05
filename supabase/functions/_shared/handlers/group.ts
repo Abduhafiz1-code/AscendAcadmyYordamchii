@@ -829,7 +829,8 @@ async function collectPhotoAlbum(ctx: AppContext): Promise<boolean> {
   const message = ctx.message;
   if (!message?.media_group_id || !message.photo?.length) return false;
   await ctx.db.addMediaGroupMessage(message);
-  await new Promise((resolve) => setTimeout(resolve, 2_200));
+  // Albom bo'laklari odatda 1–2 soniyada keladi; funksiya taym-autidan oldin ulgurish uchun 1800 ms.
+  await new Promise((resolve) => setTimeout(resolve, 1_800));
   const members = await ctx.db.claimMediaGroup(ctx.chatId, message.media_group_id);
   if (members.length === 0) return true;
 
