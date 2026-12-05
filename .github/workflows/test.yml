@@ -1,0 +1,23 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      # Tip xatolari (kod ↔ turlar).
+      - name: deno check
+        run: deno check supabase/functions/telegram/index.ts supabase/functions/worker/index.ts
+
+      # Barcha testlar: oqim, mantiq, media va ishonchlilik (sxema, update, AI zaxirasi).
+      - name: deno test
+        run: deno test --allow-env --allow-read --allow-net supabase/tests
