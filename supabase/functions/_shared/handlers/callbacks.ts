@@ -2,13 +2,14 @@ import { type AppContext, reply, setState } from "../context.ts";
 import { esc, fmtDateTime, fmtPoints, truncate } from "../logic/format.ts";
 import { renderLeaderboard } from "../logic/leaderboard.ts";
 import { fill, T } from "../texts.ts";
-import { gradeKeyboard, periodKeyboard, topicTypeKeyboard } from "../ui.ts";
+import { gradeKeyboard, mainMenu, periodKeyboard, topicTypeKeyboard } from "../ui.ts";
 import { approveStudent, chooseTeacher, confirmStudentName, rejectStudent } from "./onboarding.ts";
 import { panelSection, startSettingEdit } from "./panel.ts";
 import { applyTeacherGrade, sendToStudent } from "./submissions.ts";
 import { tourStep } from "./tour.ts";
 import { sendDailyTask } from "./private.ts";
 import { reviewJointStudy } from "./jointStudy.ts";
+import { leaveStaffRole } from "./roles.ts";
 import { REACTION } from "../telegram.ts";
 import { topicTypeLabel } from "../logic/routing.ts";
 import type { SubmissionRow, TgReplyMarkup } from "../types.ts";
@@ -217,20 +218,22 @@ export async function handleCallback(ctx: AppContext): Promise<void> {
       if (ctx.isGroup) throw new Error(T.onlyPrivate);
       if (!ctx.isAdmin || !ctx.user) throw new Error(T.onlyAdmin);
       if (parts[1] === "out") {
-        if (!(await ctx.db.hasOtherAdmin(ctx.user.id))) throw new Error(T.lastAdminWarn);
-        ctx.user = await ctx.db.updateUser(ctx.user.id, {
-          role: ctx.user.role === "admin" ? "teacher" : ctx.user.role,
-          status: "active",
-          admin_opt_out: true,
-        });
-        ctx.isAdmin = false;
+        const result = await leaveStaffRole(ctx, "admin");
+        if (!result.ok) throw new Error(result.message);
         toast = "Chiqdingiz";
-        await editOrSend(ctx, T.adminLeft);
+        await editOrSend(ctx, result.message);
+        await reply(ctx, T.menu, { markup: mainMenu(false) });
       } else if (parts[1] === "add") {
         await setState(ctx, "admin_add");
         toast = " ";
         await editOrSend(ctx, T.adminAddAsk);
       }
+    } else if (head === "to" && parts[1] === "out") {
+      const result = await leaveStaffRole(ctx, "teacher");
+      if (!result.ok) throw new Error(result.message);
+      toast = "Chiqdingiz";
+      await editOrSend(ctx, result.message);
+      await reply(ctx, T.menu, { markup: mainMenu(false) });
     } else if (head === "th") {
       toast = await chooseTeacher(ctx, parts[1] ?? "");
     } else if (head === "p") {

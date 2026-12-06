@@ -127,6 +127,8 @@ export function panelKeyboard(isAdmin = false): TgReplyMarkup {
       { text: "👑 Admin qo'shish", callback_data: "aa:add" },
       { text: "🚪 Adminlikdan chiqish", callback_data: "aa:out" },
     ]);
+  } else {
+    rows.push([{ text: "🚪 Ustozlikdan chiqish", callback_data: "to:out" }]);
   }
   return inline(rows);
 }

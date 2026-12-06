@@ -35,6 +35,7 @@ import {
   startBroadcast,
   startSettingEdit,
 } from "./panel.ts";
+import { leaveStaffRole } from "./roles.ts";
 import { handleSubmission } from "./submissions.ts";
 import { sendHealth } from "./health.ts";
 import {
@@ -208,21 +209,12 @@ async function manageAdmin(ctx: AppContext, text: string): Promise<boolean> {
     return true;
   }
   if (isCommand(text, "/adminlikdan_chiqish")) {
-    if (!ctx.isAdmin || !ctx.user || ctx.user.role !== "admin") {
-      await reply(ctx, "Siz admin emassiz.");
-      return true;
-    }
-    if (!(await ctx.db.hasOtherAdmin(ctx.user.id))) {
-      await reply(ctx, T.lastAdminWarn);
-      return true;
-    }
-    ctx.user = await ctx.db.updateUser(ctx.user.id, {
-      role: ctx.user.role === "admin" ? "teacher" : ctx.user.role,
-      status: "active",
-      admin_opt_out: true,
-    });
-    ctx.isAdmin = false;
-    await reply(ctx, T.adminLeft, { markup: mainMenu(ctx.isTeacher) });
+    const result = await leaveStaffRole(ctx, "admin");
+    await reply(
+      ctx,
+      result.message,
+      { markup: mainMenu(result.ok ? false : ctx.isTeacher) },
+    );
     return true;
   }
   return false;

@@ -265,7 +265,8 @@ export const T = {
   adminAdded: "✅ {{name}} admin qilindi.",
   adminYouAre: "Siz bot administratori bo'ldingiz. /panel orqali boshqarasiz.",
   adminNoUser: "Foydalanuvchi topilmadi. U avval botga /start yuborgan bo'lishi kerak.",
-  adminLeft: "🚪 Adminlikdan chiqdingiz. Hisobingiz ustoz sifatida qoldi.",
+  adminLeft: "🚪 Adminlikdan chiqdingiz. Hisobingiz o'quvchi sifatida qoldi.",
+  teacherLeft: "🚪 Ustozlikdan chiqdingiz. Hisobingiz o'quvchi sifatida qoldi.",
   lastAdminWarn:
     "Oxirgi admin chiqib keta olmaydi. Avval «👑 Admin qo'shish» orqali boshqa admin qo'shing.",
   inviteCreated: "🔗 <b>Ustoz taklif havolasi</b> (2 kun, bir martalik):\n{{link}}\n\n" +
