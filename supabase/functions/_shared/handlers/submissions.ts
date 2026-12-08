@@ -579,13 +579,21 @@ export async function gradeAndDeliver(
     return;
   }
 
+  // Ovoz Groq'ga yuborilmaydi (u audio formatini qabul qilmaydi): zaxira AI
+  // transkript matni bo'yicha baholaydi, Gemini esa ovozni eshitadi.
+  const gradedMedia = prepared.media.filter((item) => !item.mimeType.startsWith("audio/"));
+  const audioPart = prepared.isAudio
+    ? prepared.media.find((item) => item.mimeType.startsWith("audio/")) ?? null
+    : null;
+
   let result: GradeResult;
   try {
     result = await gradeSubmission({
       task,
       studentName: student.full_name ?? "O'quvchi",
       answerText,
-      media: prepared.media,
+      media: gradedMedia,
+      audio: audioPart,
       taskMedia: await taskMedia(ctx, task),
       track: await trackOf(ctx, task),
       settingsModel: ctx.settings.ai_model,

@@ -291,6 +291,11 @@ interface CallOptions {
   validate?: (text: string) => boolean;
   /** Zaxira provayderga o'tish mumkinmi (sozlamadan). */
   allowFallback?: boolean;
+  /**
+   * Faqat Gemini'ga qo'shiladigan qismlar (masalan ovoz fayli). Zaxira AI
+   * (Groq) ularni ko'rmaydi — u transkript matni bo'yicha baholaydi.
+   */
+  geminiParts?: AiPart[];
 }
 
 interface CallResult {
@@ -312,7 +317,13 @@ async function callAi(system: string, parts: AiPart[], options: CallOptions = {}
       provider: "gemini",
       model: gemini.model,
       run: () =>
-        geminiGenerate(gemini, system, parts, options.json ?? false, options.maxTokens ?? 1000),
+        geminiGenerate(
+          gemini,
+          system,
+          options.geminiParts?.length ? [...parts, ...options.geminiParts] : parts,
+          options.json ?? false,
+          options.maxTokens ?? 1000,
+        ),
     });
   }
   if (groq && allowFallback) {
@@ -655,6 +666,11 @@ export interface GradeInput {
   studentName: string;
   answerText: string;
   media: { mimeType: string; base64: string }[];
+  /**
+   * Ovozli javob fayli. Faqat Gemini'ga qo'shiladi (talaffuzni eshitadi);
+   * Groq ovozni qabul qilmaydi va transkript matni bo'yicha baholaydi.
+   */
+  audio?: { mimeType: string; base64: string } | null;
   taskMedia?: { mimeType: string; base64: string } | null;
   /** Yo'nalish (writing, speaking, ...) — baholash mezoni uchun. */
   track?: string | null;
@@ -697,6 +713,12 @@ export async function gradeSubmission(input: GradeInput): Promise<GradeResult> {
     for (const media of input.media) parts.push({ inline: media });
   }
 
+  const geminiParts: AiPart[] = [];
+  if (input.audio) {
+    geminiParts.push({ text: "O'quvchi yuborgan ovoz (talaffuzni eshitib baholang):" });
+    geminiParts.push({ inline: input.audio });
+  }
+
   const { text, model, provider } = await callAi(
     gradingSystem(input.track),
     parts,
@@ -706,6 +728,7 @@ export async function gradeSubmission(input: GradeInput): Promise<GradeResult> {
       settingsModel: input.settingsModel,
       validate: gradeValidator,
       allowFallback: input.allowFallback,
+      geminiParts,
     },
   );
 

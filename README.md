@@ -124,7 +124,7 @@ Transkripsiya modeli xato bersa, bot ovozni asl audio sifatida asosiy modelga yu
 
 ### Zaxira AI (Groq)
 
-Gemini 429/5xx/qayta urinish/taym-aut/bo'sh yoki buzuq JSON qaytarsa, bot avtomatik **Groq**'ga o'tadi (kalit/so'rov xatosida — 400/401/403 — o'tilmaydi). Har bir so'rov 25 soniya bilan cheklangan, ketma-ket 3 xatodan keyin provayder 5 daqiqa o'tkazib yuboriladi. Javob bergan provayder `submissions.ai_provider` ga yoziladi.
+Gemini 429/5xx/qayta urinish/taym-aut/bo'sh yoki buzuq JSON qaytarsa, bot avtomatik **Groq**'ga o'tadi (kalit/so'rov xatosida — 400/401/403 — o'tilmaydi). Har bir so'rov 25 soniya bilan cheklangan, ketma-ket 3 xatodan keyin provayder 5 daqiqa o'tkazib yuboriladi. Javob bergan provayder `submissions.ai_provider` ga yoziladi. Ovozli javob (audio) zaxira AI'ga yuborilmaydi — Groq audio formatini qabul qilmaydi, shuning uchun u transkript matni bo'yicha baholaydi (Gemini esa ovozni eshitib talaffuzni baholaydi).
 
 ```bash
 npx supabase secrets set GROQ_API_KEY=gsk_... GROQ_MODEL=openai/gpt-oss-120b \

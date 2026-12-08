@@ -182,6 +182,53 @@ Deno.test("zaxiraga o'tish sharti: buzuq JSON da Groq sinaladi va ai_provider=gr
   }
 });
 
+Deno.test("Gemini kvotasi tugasa ovoz zaxira AI'ga yuborilmaydi, transkript bo'yicha baholanadi", async () => {
+  Deno.env.set("AI_API_KEY", "test-key");
+  Deno.env.set("AI_PROVIDER", "gemini");
+  Deno.env.set("GROQ_API_KEY", "groq-test");
+  resetAiBreakers();
+  const groqBodies: string[] = [];
+  let geminiAudioPart = false;
+  globalThis.fetch = ((url: string, init?: RequestInit) => {
+    const href = String(url);
+    const body = typeof init?.body === "string" ? init.body : "";
+    if (href.includes("groq.com")) {
+      groqBodies.push(body);
+      return Promise.resolve(new Response(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({ score: 7, feedback: "Zaxira bahosi", confidence: 0.7, done: true }),
+          },
+        }],
+      })));
+    }
+    if (body.includes("audio/ogg")) geminiAudioPart = true;
+    return Promise.resolve(new Response(
+      JSON.stringify({ error: { code: 429, message: "You exceeded your current quota" } }),
+      { status: 429 },
+    ));
+  }) as typeof fetch;
+  try {
+    const result = await gradeSubmission({
+      task: GRADE_TASK,
+      studentName: "Ali",
+      answerText: "Bugun maktabga bordim va dars qildim",
+      media: [],
+      audio: { mimeType: "audio/ogg", base64: "AA==" },
+    });
+    assertEquals(result.provider, "groq");
+    assertEquals(result.score, 7);
+    assert(geminiAudioPart, "Gemini ovozni eshitishi kerak (talaffuz bahosi)");
+    assert(groqBodies.length > 0, "Groq chaqirilishi kerak");
+    for (const body of groqBodies) {
+      assertEquals(body.includes("audio/ogg"), false, "Groq'ga ovoz yuborilmaydi");
+      assertStringIncludes(body, "Bugun maktabga bordim");
+    }
+  } finally {
+    restore();
+  }
+});
+
 // -------------------------------------------- 4.3) qo'lyozma ishonchi
 Deno.test("qo'lyozma legibility qiymati saqlanadi (past ishonch baholanmaydi)", async () => {
   Deno.env.set("AI_API_KEY", "test-key");
