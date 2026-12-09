@@ -348,6 +348,24 @@ class FakeQuery implements PromiseLike<DbResult> {
     this.filters.push([column, value]);
     return this;
   }
+  is(column: string, value: unknown): this {
+    this.filters.push([column, value]);
+    return this;
+  }
+  in(column: string, values: unknown[]): this {
+    this.filters.push([`in:${column}`, values]);
+    return this;
+  }
+  or(filter: string): this {
+    this.filters.push(["__or", filter]);
+    return this;
+  }
+  order(): this {
+    return this;
+  }
+  limit(): this {
+    return this;
+  }
   maybeSingle(): Promise<DbResult> {
     this.expectSingle = true;
     return this.run();
@@ -364,7 +382,13 @@ class FakeQuery implements PromiseLike<DbResult> {
   }
 
   private matches(row: Row): boolean {
-    return this.filters.every(([column, value]) => row[column] === value);
+    return this.filters.every(([column, value]) => {
+      if (column === "__or") return matchOr(row, String(value));
+      if (column.startsWith("in:")) {
+        return (value as unknown[]).map(String).includes(String(row[column.slice(3)]));
+      }
+      return row[column] === value;
+    });
   }
 
   private run(): Promise<DbResult> {
@@ -411,6 +435,17 @@ class FakeQuery implements PromiseLike<DbResult> {
     }
     return Promise.resolve({ data: matched.map((row) => ({ ...row })), error: null });
   }
+}
+
+/** PostgREST `or=col.is.null,col.eq.N` filtrini taqlid qiladi. */
+function matchOr(row: Row, filter: string): boolean {
+  return filter.split(",").some((part) => {
+    const [column, op, ...rest] = part.trim().split(".");
+    const value = rest.join(".");
+    if (op === "is" && value === "null") return row[column] == null;
+    if (op === "eq") return String(row[column]) === value;
+    return false;
+  });
 }
 
 class FakeClient {
@@ -462,6 +497,39 @@ Deno.test("update: muvaffaqiyatli finish'dan keyin dublikat (finishUpdate xatosi
   await database.finishUpdate(7002);
   assertEquals(client.table("processed_updates")[0].status, "done");
   assertEquals(await database.claimUpdate(7002), "duplicate");
+});
+
+// ------------------------------------------------- T1) guruh izolyatsiyasi
+Deno.test("A guruhdagi vazifa B guruhda ko'rinmaydi", async () => {
+  const client = new FakeClient();
+  const database = fakeDb(client);
+  client.table("tasks").push(
+    {
+      id: 1,
+      kind: "class",
+      chat_id: -1001,
+      thread_id: 5,
+      status: "active",
+      created_at: "2026-12-01T00:00:00Z",
+      message_id: 11,
+    },
+    {
+      id: 2,
+      kind: "class",
+      chat_id: -2002,
+      thread_id: 5,
+      status: "active",
+      created_at: "2026-12-02T00:00:00Z",
+      message_id: 21,
+    },
+  );
+
+  const rows = await database.answerableTasksInChat(9, -1001);
+  assertEquals(rows.map((row) => row.id), [1], "faqat shu guruh vazifasi");
+
+  const latest = await database.latestTaskInThread(-2002, 5);
+  assertEquals(latest?.id, 2);
+  assertEquals(await database.latestTaskInThread(-1001, 99), null, "boshqa bo'lim vazifasi qaytmaydi");
 });
 
 // ------------------------------------------------- 2.x) chat migratsiyasi

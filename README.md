@@ -47,7 +47,7 @@ Kodda hech qanday bo'lim ID si yoki nomi qotirilmagan. Bot bo'limni birinchi xab
 | Offline darslar, Ustozlar, Chat | 🚫 e'tiborsiz |
 | O'quvchi ismi ("Muhayyo") yoki noma'lum nom | 🚫 e'tiborsiz; o'quvchi fayl tashlasa ustozdan **bir marta** turi so'raladi |
 
-Taxmin noto'g'ri bo'lsa: kerakli bo'limda `/bolim` yuboring va tugmani bosing. `/yonalish speaking` bo'limga yo'nalish beradi.
+Taxmin noto'g'ri bo'lsa: kerakli bo'limda `/bolim` yuboring va tugmani bosing, yoki qisqa yo'l: `/settopic homework` · `/settopic chat` · `/settopic announcement` · `/settopic questions`. `/yonalish speaking` bo'limga yo'nalish beradi.
 Shaxsiy chatda `/bolimlar` hamma bo'limlarni ko'rsatadi. Bo'limsiz oddiy guruhda ham ishlaydi.
 
 ## O'rnatish (10 daqiqa)
@@ -93,14 +93,25 @@ Keyin:
 ## Buyruqlar
 
 **O'quvchi:** `/start` `/natijam` `/vazifalarim` `/reyting` `/hafta` `/vazifa` `/birgalikda` `/birgalikda_tarix` `/fikr` `/qoidalar` `/savol` `/yordam`
-**Ustoz (guruhda):** `/vazifalar` `/navbat` `/stat` `/bolimlar` `/profil [ism]` `/bolim` `/yonalish` `/vazifa matn` `/oquvchilar` `/bahola 8` `/muddat 3` `/yopish` `/ochirish` `/reyting`
+**Ustoz (guruhda):** `/vazifalar` `/navbat` `/stat` `/bolimlar` `/profil [ism]` `/bolim` `/settopic` `/yonalish` `/vazifa matn` `/oquvchilar` `/bahola 8` `/muddat 3` `/hisobot` `/yopish` `/ochirish` `/reyting`
 **Admin (guruhda):** `/ball @nik 5` — o'quvchi ballini qo'shadi yoki ayiradi (`-5`)
 **Ustoz (shaxsiy):** `/panel` `/bolimlar` `/ustoz_taklif` `/elon matn`
 **Admin (shaxsiy):** `/admin_qosh <telegram_id yoki @username>` `/adminlikdan_chiqish` `/health`
 
 `/yordam` rolga qarab buyruqlarni ko'rsatadi. `/navbat` — tekshirish kutayotgan javoblar (fayl nomi va sababi bilan), `/stat` — guruh statistikasi, `/bolimlar` — bo'limlar sog'lig'i (nomi, turi, yo'nalishi, oxirgi vazifasi), `/vazifalarim` — o'quvchining faol vazifalari.
 
-Ustoz vazifa tashlaganda bot **shaxsiy chatga qisqa tasdiq** yuboradi: vazifa raqami, matni va aniqlangan muddat (yoki standart muddat). Muddatni to'g'rilash: vazifa xabariga reply qilib `/muddat 3 kun`. Muddat tugashiga 3 soat qolganda topshirmagan o'quvchilarga bir marta eslatma boradi.
+Ustoz vazifa tashlaganda bot **shaxsiy chatga qisqa tasdiq** yuboradi: vazifa raqami, matni va aniqlangan muddat (yoki standart muddat). Muddatni to'g'rilash: vazifa xabariga reply qilib `/muddat 3 kun`.
+
+### Muddat: eslatma va hisobot
+
+- Muddat tugashiga **1 soat** qolganda (sozlama: `reminder_hours_before`) vazifa bo'limiga eslatma chiqadi. Unda **faqat hali topshirmagan** o'quvchilar mention qilinadi va vazifa nomi yoziladi.
+- Muddat tugagach topshirmaganlar ro'yxati **faqat shu vazifani bergan ustozga** shaxsiy xabar bilan ketadi: vazifa nomi, guruh nomi, topshirganlar soni va topshirmaganlar ismi. Ustoz bilan chat boshlanmagan bo'lsa, ro'yxat o'sha guruhning «Ustozlar» bo'limiga tushadi.
+- Har bir vazifa uchun hisobot **bir marta** yuboriladi (`tasks.reported_at`), bot qayta ishga tushsa ham takrorlanmaydi.
+- Guruhda darhol ko'rish uchun: vazifa xabariga reply qilib `/hisobot` yoki `/hisobot <vazifa raqami>`.
+
+### Ixtiyoriy vazifa
+
+Bo'limda ustoz vazifasi bo'lmasa, o'quvchi o'zi yuborgan mashq ham baholanadi: matn, ovozli xabar yoki rasm **ixtiyoriy vazifa** sifatida qabul qilinadi va AI baholaydi. Bajarilsa qat'iy bonus ball beriladi (`optional_task_points`, standart **+1**). Kuniga ko'pi bilan `optional_tasks_per_day` (standart **2**) ta ixtiyoriy vazifa ball oladi; limit tugasa bot sababini yozadi. Ball `bonus` turida yoziladi, kunlik jarimaga ta'sir qilmaydi. Sukut, salomlashuv va "rahmat" kabi xabarlar ixtiyoriy vazifa hisoblanmaydi.
 
 ## Baholash va ball
 
@@ -140,7 +151,7 @@ O'quvchi `/fikr` yoki «💬 Fikr bildirish» bilan yozadi → `feedback` jadval
 ## Testlar
 
 ```bash
-npm test      # 76 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari, birgalikda o'qish qoidalari
+npm test      # 89 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari, birgalikda o'qish qoidalari
 npm run check # tip tekshiruvi
 ```
 
@@ -150,7 +161,7 @@ npm run check # tip tekshiruvi
 
 ## Muammolarni topish
 
-1. **Loglar:** Supabase Dashboard → Edge Functions → `telegram` (yoki `worker`) → Logs. Har bir update o'z `update_id` si bilan yoziladi. Muhim xatolar (baza, AI, fayl) adminlarga Telegramda ham boradi — bir xil xato 10 daqiqada bir martadan ko'p yuborilmaydi.
+1. **Loglar:** Supabase Dashboard → Edge Functions → `telegram` (yoki `worker`) → Logs. Har bir update o'z `update_id` si bilan yoziladi. O'tkazib yuborilgan xabar sababi `skipped: reason=...` qatorida, qabul qilingan topshiriq esa `accepted: ...` qatorida ko'rinadi. Muhim xatolar (baza, AI, fayl) adminlarga Telegramda ham boradi — bir xil xato 10 daqiqada bir martadan ko'p yuborilmaydi.
 2. **Migratsiyalar:** `npx supabase db push`. Kerakli ustunlar: `processed_updates.status/claimed_at/attempts/failed_at/last_error`, `submissions.transcript/ai_provider/attempts/ai_retry_at`, `app_settings.min_legibility/min_audio_confidence/max_resubmit_attempts/fallback_ai_enabled/joint_study_*` (`20261205000000_*`, `20261205000100_*`, `20261205000200_*`) va `joint_study_sessions` jadvali. Eng oson yo'l — `/health` yoki `npx deno run --allow-env --allow-net scripts/schema_check.ts`.
 3. **Secretlar:** `npx supabase secrets list`. Kerak: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `AI_API_KEY`, `GROQ_API_KEY`, `ADMIN_TELEGRAM_IDS`, `WORKER_SECRET`.
 4. **Webhook:** `bash scripts/setup_bot.sh` yoki `curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"` — `last_error_message` ni ko'ring.
