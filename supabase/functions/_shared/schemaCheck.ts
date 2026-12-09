@@ -34,6 +34,8 @@ export const REQUIRED_SCHEMA: Record<string, string[]> = {
     "penalty_min_percent",
     "remedial_due_hours",
     "reminder_hours_before",
+    "optional_task_points",
+    "optional_tasks_per_day",
     "ai_min_confidence",
     "min_legibility",
     "min_audio_confidence",

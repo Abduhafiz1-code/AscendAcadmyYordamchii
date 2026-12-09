@@ -423,6 +423,15 @@ export const T = {
     "📬 <b>Topshirig'ingiz natijasi</b>\n📝 {{task}}\n\n❌ <b>Bajarilmagan.</b> Ball qo'shilmadi.\n💬 {{feedback}}",
   dmManual:
     "📬 <b>Topshirig'ingiz ustozga yuborildi</b>\n📝 {{task}}\n\n👨‍🏫 Ustoz tekshirgach natija shu yerga keladi.",
+  dmOptional:
+    "📬 <b>Ixtiyoriy vazifa</b>\n📝 {{task}}\n\n✅ <b>Bajarildi!</b> +{{points}} ball\n💬 {{feedback}}",
+  dmOptionalNot:
+    "📬 <b>Ixtiyoriy vazifa</b>\n📝 {{task}}\n\n❌ <b>Bajarilmadi.</b> Ball qo'shilmadi.\n💬 {{feedback}}",
+  optionalLimit:
+    "🎯 Bugungi ixtiyoriy vazifa limiti tugadi ({{limit}} ta). " +
+    "Ustoz vazifasini bajaring yoki ertaga yana urinib ko'ring.",
+  optionalFailed:
+    "⚠️ Ixtiyoriy vazifani saqlab bo'lmadi. Qayta yuboring yoki ustozga murojaat qiling.",
   dmTeacherScore: "📬 <b>Ustoz bahosi</b>\n📝 {{task}}\n\n👨‍🏫 <b>{{score}}/10</b>\n💬 {{feedback}}",
   dmRetry:
     "🔁 <b>Qayta topshirish mumkin</b>\n📝 {{task}}\n\nYaxshilangan javobingizni bo'limga yuboring.",
@@ -595,4 +604,5 @@ export const TASK_KIND_LABEL = {
   class: "umumiy",
   self_study: "self study",
   bot: "bot",
+  optional: "ixtiyoriy",
 } as const;

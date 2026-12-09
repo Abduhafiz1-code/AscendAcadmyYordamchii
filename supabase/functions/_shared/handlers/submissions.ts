@@ -648,7 +648,8 @@ export async function gradeAndDeliver(
     fixedPoints: task.fixed_points,
   });
 
-  if (!result.done || belowThreshold(ctx, result.score)) {
+  // Ixtiyoriy mashq uchun qo'shimcha vazifa berilmaydi — o'quvchi o'zi boshlagan.
+  if (task.kind !== "optional" && (!result.done || belowThreshold(ctx, result.score))) {
     await issueRemedialTask(ctx, task, student);
   }
 
@@ -686,7 +687,15 @@ export async function gradeAndDeliver(
   });
 
   let text: string;
-  if (decision.type === "fixed") {
+  if (task.kind === "optional") {
+    text = decision.type === "fixed" && decision.awarded
+      ? fill(T.dmOptional, {
+        task: taskLabel(task),
+        points: fmtPoints(points),
+        feedback: esc(result.feedback),
+      })
+      : fill(T.dmOptionalNot, { task: taskLabel(task), feedback: esc(result.feedback) });
+  } else if (decision.type === "fixed") {
     text = decision.awarded
       ? fill(T.dmFixed, {
         task: taskLabel(task),
@@ -707,7 +716,7 @@ export async function gradeAndDeliver(
   }
   text += answerKeyBlock(task);
 
-  const showBonus = ctx.settings.ai_enabled && task.kind !== "bot";
+  const showBonus = ctx.settings.ai_enabled && task.kind !== "bot" && task.kind !== "optional";
   const mediumConfidence = result.confidence < Math.min(1, minLegibility(ctx) + 0.25);
   if (transcript && mediumConfidence) {
     // O'rta ishonch: "men shunday o'qidim" — o'quvchi tasdiqlaydi yoki qayta yuboradi.
@@ -727,6 +736,9 @@ export async function gradeAndDeliver(
       }
       : undefined,
   });
+
+  // Ixtiyoriy vazifa bir martalik — faol vazifalar ro'yxatida qolmasin.
+  if (task.kind === "optional") await ctx.db.updateTask(task.id, { status: "closed" });
 
   // Guruhda faqat reaksiya.
   if (decision.type === "fixed" && !decision.awarded) await react(REACTION.think);
@@ -879,6 +891,7 @@ export async function applyTeacherGrade(
   if (!task) throw new Error("Vazifa topilmadi");
   const normalized = clampScore(score);
   const fixed = task.kind === "self_study" || task.kind === "bot" ||
+    task.kind === "optional" ||
     (task.points_mode === "fixed" && Number(task.fixed_points ?? 0) > 0);
   const points = fixed
     ? Number(
@@ -886,6 +899,8 @@ export async function applyTeacherGrade(
         ? ctx.settings.self_study_points
         : task.kind === "bot"
         ? ctx.settings.bot_task_points
+        : task.kind === "optional"
+        ? ctx.settings.optional_task_points
         : task.fixed_points,
     )
     : normalized;
@@ -920,10 +935,11 @@ export async function applyTeacherGrade(
     ctx.settings.ai_enabled && task.kind !== "bot" ? bonusTaskKeyboard() : undefined,
   );
 
-  if (belowThreshold(ctx, normalized)) {
+  if (task.kind !== "optional" && belowThreshold(ctx, normalized)) {
     const student = await ctx.db.userById(submission.user_id);
     if (student) await issueRemedialTask(ctx, task, student);
   }
+  if (task.kind === "optional") await ctx.db.updateTask(task.id, { status: "closed" });
 
   // Guruhdagi topshiriq xabariga natija reaksiyasi.
   if (submission.chat_id && submission.message_id) {

@@ -107,7 +107,7 @@ export interface TgReplyMarkup {
 
 export type Role = "admin" | "teacher" | "student";
 export type UserStatus = "pending" | "active" | "rejected" | "blocked";
-export type TaskKind = "personal" | "class" | "self_study" | "bot";
+export type TaskKind = "personal" | "class" | "self_study" | "bot" | "optional";
 export type PointsMode = "graded" | "fixed";
 export type SubmissionStatus =
   | "pending"
@@ -168,6 +168,10 @@ export interface SettingsRow {
   penalty_min_percent: number;
   /** Qo'shimcha vazifa uchun muddat (soat). */
   remedial_due_hours: number;
+  /** Ixtiyoriy (o'quvchi o'zi boshlagan) vazifa uchun ball. */
+  optional_task_points: number;
+  /** Kuniga nechta ixtiyoriy vazifa ball oladi. */
+  optional_tasks_per_day: number;
   /** Muddat tugashidan necha soat oldin eslatma yuboriladi. */
   reminder_hours_before: number;
   bot_tasks_per_day: number;

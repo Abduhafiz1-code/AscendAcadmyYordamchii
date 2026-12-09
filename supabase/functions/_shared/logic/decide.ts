@@ -17,7 +17,7 @@ export type GradeDecision =
 
 /**
  * AI natijasini ballga aylantiradi.
- * - self study / bot vazifa: bajarilgan bo'lsa qat'iy ball (+2 / +3).
+ * - self study / bot vazifa / ixtiyoriy vazifa: bajarilgan bo'lsa qat'iy ball.
  * - oddiy vazifa: 0.5–10 oralig'ida baho; ishonch past bo'lsa ustozga yuboriladi.
  */
 export function decideGrade(input: {
@@ -25,7 +25,9 @@ export function decideGrade(input: {
   score: number;
   confidence: number;
   done: boolean;
-  settings: Pick<SettingsRow, "self_study_points" | "bot_task_points">;
+  settings: Pick<SettingsRow, "self_study_points" | "bot_task_points"> & {
+    optional_task_points?: number | null;
+  };
   minConfidence?: number;
   pointsMode?: "graded" | "fixed";
   fixedPoints?: number | null;
@@ -33,7 +35,7 @@ export function decideGrade(input: {
   const minConfidence = input.minConfidence ?? MIN_AUTO_CONFIDENCE;
   const score = clampScore(input.score);
 
-  if (input.kind === "self_study" || input.kind === "bot") {
+  if (input.kind === "self_study" || input.kind === "bot" || input.kind === "optional") {
     const awarded = qualifiesForFixedPoints(input.done, score);
     return {
       type: "fixed",

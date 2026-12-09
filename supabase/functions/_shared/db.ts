@@ -836,6 +836,16 @@ export class Db {
     return new Set(rows.map((row) => Number(row.user_id)));
   }
 
+  /** Bugun shu guruhda o'quvchi boshlagan ixtiyoriy vazifalar soni (kunlik limit). */
+  async optionalTasksSince(userId: number, chatId: number, since: Date): Promise<number> {
+    const { count, error } = await this.client.from("tasks")
+      .select("id", { count: "exact", head: true })
+      .eq("kind", "optional").eq("chat_id", chatId).eq("assigned_user_id", userId)
+      .gte("created_at", since.toISOString());
+    if (error) throw new Error(`optional tasks count: ${error.message}`);
+    return count ?? 0;
+  }
+
   async hasMissedSubmission(taskId: number, userId: number): Promise<boolean> {
     const { count, error } = await this.client.from("submissions")
       .select("id", { count: "exact", head: true })
@@ -1235,6 +1245,8 @@ function normalizeSettings(row: SettingsRow): SettingsRow {
     penalty_min_percent: Number(row.penalty_min_percent ?? 40),
     remedial_due_hours: Number(row.remedial_due_hours ?? 24),
     reminder_hours_before: Number(row.reminder_hours_before ?? 1),
+    optional_task_points: Number(row.optional_task_points ?? 1),
+    optional_tasks_per_day: Number(row.optional_tasks_per_day ?? 2),
     bot_tasks_per_day: Number(row.bot_tasks_per_day ?? 3),
     ai_tutor_per_day: Number(row.ai_tutor_per_day ?? 100),
     ai_min_confidence: Number(row.ai_min_confidence ?? 0.55),
@@ -1268,6 +1280,8 @@ export function defaultSettings(): SettingsRow {
     penalty_min_percent: 40,
     remedial_due_hours: 24,
     reminder_hours_before: 1,
+    optional_task_points: 1,
+    optional_tasks_per_day: 2,
     bot_tasks_per_day: 3,
     ai_tutor_per_day: 100,
     ai_min_confidence: 0.55,

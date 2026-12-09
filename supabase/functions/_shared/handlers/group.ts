@@ -9,7 +9,7 @@ import {
   trackLabel,
 } from "../logic/routing.ts";
 import { sendLeaderboardCard } from "../logic/leaderboardCard.ts";
-import { startOfWeek } from "../logic/period.ts";
+import { localMidnight, startOfWeek } from "../logic/period.ts";
 import { mentionList, splitSubmitters } from "../logic/deadlineReport.ts";
 import { extractDue, parseDue, splitAnswerKey } from "../logic/taskParse.ts";
 import { esc, fmtDateTime, fmtPoints, truncate } from "../logic/format.ts";
@@ -27,7 +27,7 @@ import { transcribeAudio } from "../ai.ts";
 import { ensureUser } from "./onboarding.ts";
 import { renderMyTasks } from "./panel.ts";
 import type { SettingsRow, TaskKind, TaskRow, TopicRow, UserRow } from "../types.ts";
-import { applyTeacherGrade, handleSubmission } from "./submissions.ts";
+import { applyTeacherGrade, dmStudent, handleSubmission } from "./submissions.ts";
 import { answerQuestion } from "./aiTutor.ts";
 
 const TOPIC_TYPE_LABEL: Record<string, string> = {
@@ -226,6 +226,7 @@ const DEFAULT_DUE_HOURS: Record<TaskKind, number> = {
   class: 48,
   self_study: 72,
   bot: 24,
+  optional: 24,
 };
 
 const telegramStaffCache = new Map<string, { isStaff: boolean; expiresAt: number }>();
@@ -699,6 +700,55 @@ function isChatterNotSubmission(content: ExtractedContent | null, repliedTask: b
 }
 
 /**
+ * M1: bo'limda ustoz vazifasi yo'q bo'lsa ham o'quvchi o'zi boshlagan mashqi
+ * baholanadi. Kunlik limit va ball sozlamadan olinadi; limit tugasa sabab aytiladi.
+ */
+async function submitOptionalTask(
+  ctx: AppContext,
+  sender: UserRow,
+  content: ExtractedContent,
+): Promise<void> {
+  const message = ctx.message;
+  if (!message) return;
+  const limit = Number(ctx.settings.optional_tasks_per_day ?? 2);
+  if (limit > 0) {
+    const since = localMidnight(new Date(), ctx.settings.tz);
+    const used = await ctx.db.optionalTasksSince(sender.id, ctx.chatId, since);
+    if (used >= limit) {
+      await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.think);
+      await dmStudent(ctx, sender, fill(T.optionalLimit, { limit }), {
+        nudgeIn: { chatId: ctx.chatId, threadId: ctx.threadId, replyTo: message.message_id },
+      });
+      logSkip(ctx, "optional_limit", `used=${used}`);
+      return;
+    }
+  }
+
+  let task: TaskRow;
+  try {
+    task = await ctx.db.createTask({
+      kind: "optional",
+      prompt: "O'quvchi o'zi qo'shimcha mashq sifatida yuborgan ish. Sifat, mazmun va " +
+        "to'g'rilikni baholang.",
+      title: truncate(content.text.trim() || content.fileName || "Ixtiyoriy mashq", 60),
+      chat_id: ctx.chatId,
+      thread_id: ctx.threadId,
+      assigned_user_id: sender.id,
+      points_mode: "fixed",
+      fixed_points: Number(ctx.settings.optional_task_points ?? 1),
+      due_at: new Date(Date.now() + 3_600_000).toISOString(),
+      created_by: ctx.user?.id ?? null,
+    });
+  } catch (error) {
+    console.error("ixtiyoriy vazifa saqlanmadi", error);
+    await reply(ctx, T.optionalFailed);
+    return;
+  }
+  console.log(`optional: task=${task.id} chat=${ctx.chatId} user=${sender.id}`);
+  await handleSubmission(ctx, task, sender);
+}
+
+/**
  * Ustozning qisqa suhbati vazifa emas: "yaxshi", "ok" yoki bo'lim nomini takrorlash ("Writing").
  * Media, raqam yoki uzun topshiriq matni har doim vazifa bo'lib qoladi.
  */
@@ -882,6 +932,14 @@ async function routeGroupMessage(
     // Faol vazifa bor, lekin bu o'quvchi uni allaqachon topshirgan — jim, faqat reaksiya.
     if (previous) {
       await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.nothing);
+      return;
+    }
+    // Bo'limda ustoz vazifasi yo'q: o'quvchi o'zi boshlagan mashq bo'lsa — baholaymiz.
+    if (
+      content && !isChatterNotSubmission(content, false) &&
+      (route.type === "tasks" || route.type === "self_study")
+    ) {
+      await submitOptionalTask(ctx, sender, content);
       return;
     }
     // Bo'limda umuman vazifa yo'q: reaksiya va qisqa tushuntirish (jim qolmaydi).

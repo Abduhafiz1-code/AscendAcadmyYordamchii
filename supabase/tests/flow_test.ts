@@ -106,6 +106,15 @@ class FakeDb {
     );
     return Promise.resolve(list[list.length - 1] ?? null);
   }
+  optionalTasksSince(userId: number, chatId: number, since: Date) {
+    return Promise.resolve(
+      this.tasks.filter((task) =>
+        task.kind === "optional" && task.chat_id === chatId &&
+        task.assigned_user_id === userId &&
+        String(task.created_at ?? "") >= since.toISOString()
+      ).length,
+    );
+  }
   activeTasksForStudent(user: UserRow) {
     return Promise.resolve(
       this.tasks.filter((t) =>
@@ -860,15 +869,27 @@ Deno.test("turi noma'lum bo'limga fayl tashlansa, ustozdan bir marta so'raladi",
   assertEquals(tg.inGroup().length, 0);
 });
 
-Deno.test("bo'limda vazifa yo'q bo'lsa: 🤷 reaksiya va qisqa tushuntirish", async () => {
+Deno.test("bo'limda vazifa yo'q bo'lsa, o'quvchi mashqi ixtiyoriy vazifa sifatida qabul qilinadi", async () => {
+  const { db, tg, ctxFor } = setup();
+  await handleGroup(
+    ctxFor(TEACHER, { text: "Writing", reply_to_message: topicStart("Writing") }, 5),
+  ); // vazifa emas (qisqa)
+  await handleGroup(
+    ctxFor({ id: 602, first_name: "Nodira" }, { voice: { file_id: "a", file_unique_id: "a1" } }, 5),
+  );
+  assertEquals(db.tasks.length, 1, "ixtiyoriy vazifa yaratilishi kerak");
+  assertEquals(db.tasks[0].kind, "optional");
+  assertEquals(db.subs.length, 1, "javob saqlanishi kerak");
+  assertEquals(tg.reactions.at(-1)?.emoji, "👀");
+});
+
+Deno.test("bo'limda vazifa yo'q bo'lsa, suhbat xabariga 🤷 reaksiya va tushuntirish", async () => {
   const { tg, ctxFor } = setup();
   await handleGroup(
     ctxFor(TEACHER, { text: "Writing", reply_to_message: topicStart("Writing") }, 5),
   ); // vazifa emas (qisqa)
   tg.sent.length = 0;
-  await handleGroup(
-    ctxFor({ id: 602, first_name: "Nodira" }, { voice: { file_id: "a", file_unique_id: "a1" } }, 5),
-  );
+  await handleGroup(ctxFor({ id: 603, first_name: "Aziza" }, { text: "rahmat" }, 5));
   assertEquals(tg.reactions.at(-1)?.emoji, "🤷");
   // Bot jim qolmaydi: keyingi safar nima qilishni aytadi.
   const groupMessages = tg.inGroup();
