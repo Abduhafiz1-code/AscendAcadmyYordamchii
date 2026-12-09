@@ -10,6 +10,7 @@ import {
 } from "../logic/routing.ts";
 import { sendLeaderboardCard } from "../logic/leaderboardCard.ts";
 import { startOfWeek } from "../logic/period.ts";
+import { mentionList, splitSubmitters } from "../logic/deadlineReport.ts";
 import { extractDue, parseDue, splitAnswerKey } from "../logic/taskParse.ts";
 import { esc, fmtDateTime, fmtPoints, truncate } from "../logic/format.ts";
 import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
@@ -1076,6 +1077,50 @@ async function showGradeQueue(ctx: AppContext): Promise<void> {
   await reply(ctx, lines.join("\n"), { markup: { inline_keyboard: rows } });
 }
 
+/**
+ * /hisobot — vazifa bo'yicha topshirganlar va topshirmaganlar ro'yxati.
+ * Vazifa xabariga reply qilib yoki /hisobot <vazifa raqami> bilan ishlaydi.
+ */
+async function sendDeadlineReport(ctx: AppContext, raw: string): Promise<void> {
+  if (!ctx.isTeacher && !ctx.isAdmin) {
+    await reply(ctx, T.onlyStaff);
+    return;
+  }
+  const replyTo = ctx.message?.reply_to_message;
+  let task: TaskRow | null = null;
+  if (replyTo) task = await ctx.db.taskByMessage(ctx.chatId, replyTo.message_id);
+  else if (/^\d+$/.test(raw.trim())) task = await ctx.db.taskById(Number(raw.trim()));
+  if (!task || (task.chat_id && Number(task.chat_id) !== ctx.chatId)) {
+    await reply(ctx, T.hisobotNoTask);
+    return;
+  }
+
+  const members = (await ctx.db.membersOfChat(ctx.chatId))
+    .filter((row) => row.role === "student" && row.status === "active");
+  const submitted = await ctx.db.submittedUserIds(task.id);
+  const { done, missing } = splitSubmitters(members, submitted);
+  const group = ctx.message?.chat.title ?? ctx.settings.group_title ?? "guruh";
+  const title = esc(truncate(task.title ?? task.prompt, 70));
+  await reply(
+    ctx,
+    missing.length === 0
+      ? fill(T.deadlineReportAll, {
+        title,
+        group: esc(group),
+        submitted: done.length,
+        total: members.length,
+      })
+      : fill(T.deadlineReport, {
+        title,
+        group: esc(group),
+        submitted: done.length,
+        total: members.length,
+        missing: missing.length,
+        names: mentionList(missing),
+      }),
+  );
+}
+
 /** /stat — guruh bo'yicha qisqa statistika. */
 async function showChatStats(ctx: AppContext): Promise<void> {
   if (!ctx.isTeacher && !ctx.isAdmin) {
@@ -1332,6 +1377,10 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
   }
   if (isCommand(text, "/navbat") || isCommand(text, "/tekshir")) {
     await showGradeQueue(ctx);
+    return;
+  }
+  if (isCommand(text, "/hisobot")) {
+    await sendDeadlineReport(ctx, commandArgs(text, "/hisobot"));
     return;
   }
   if (isCommand(text, "/stat") || isCommand(text, "/statistika")) {

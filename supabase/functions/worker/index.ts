@@ -1,6 +1,8 @@
 // Cron worker: muddat eslatmalari, o'tgan vazifalar, kunlik jarima va hisobotlar.
 // Supabase Cron (pg_net) yoki tashqi cron tomonidan x-worker-secret bilan chaqiriladi.
-import { db } from "../_shared/db.ts";
+import { db, type Db } from "../_shared/db.ts";
+import { isStaffTopic } from "../_shared/logic/routing.ts";
+import { mentionList, splitSubmitters } from "../_shared/logic/deadlineReport.ts";
 import { env, workerSecret } from "../_shared/env.ts";
 import { localDayKey, localMidnight, startOfWeek } from "../_shared/logic/period.ts";
 import { aiConfig } from "../_shared/env.ts";
@@ -11,7 +13,7 @@ import { jsonResponse } from "../_shared/runtime.ts";
 import { botApi } from "../_shared/telegram.ts";
 import { processAiQueue } from "../_shared/logic/aiQueue.ts";
 import { fill, T } from "../_shared/texts.ts";
-import type { SettingsRow, UserRow } from "../_shared/types.ts";
+import type { SettingsRow, TaskRow, UserRow } from "../_shared/types.ts";
 
 type Action = "tick" | "daily" | "weekly" | "ai" | "all";
 
@@ -64,50 +66,115 @@ async function notifyStudent(
 }
 
 // ------------------------------------------------------------------------- tick
+/** Guruhdagi faol o'quvchilar (muddat eslatmasi va hisoboti uchun). */
+async function activeStudentsOf(database: Db, chatId: number | null): Promise<UserRow[]> {
+  if (!chatId) return [];
+  const members = await database.membersOfChat(chatId);
+  return members.filter((row) => row.role === "student" && row.status === "active");
+}
+
+/**
+ * Muddat tugagach topshirmaganlar ro'yxatini faqat vazifani bergan ustozga yuboradi.
+ * Ustozga shaxsiy xabar ketmasa (bot bilan chat boshlanmagan) — o'sha guruhning
+ * «Ustozlar» bo'limiga (yoki vazifa bo'limiga) yuboriladi. Boshqa guruhga hech narsa ketmaydi.
+ */
+async function reportDeadline(database: Db, task: TaskRow, chatId: number | null): Promise<void> {
+  const students = await activeStudentsOf(database, chatId);
+  const submitted = await database.submittedUserIds(task.id);
+  const { done, missing } = splitSubmitters(students, submitted);
+  const group = (chatId ? await database.chatTitle(chatId) : null) ?? "guruh";
+  const title = esc(truncate(task.title ?? task.prompt, 70));
+  const text = missing.length === 0
+    ? fill(T.deadlineReportAll, {
+      title,
+      group: esc(group),
+      submitted: done.length,
+      total: students.length,
+    })
+    : fill(T.deadlineReport, {
+      title,
+      group: esc(group),
+      submitted: done.length,
+      total: students.length,
+      missing: missing.length,
+      names: mentionList(missing),
+    });
+
+  const creator = task.created_by ? await database.userById(task.created_by) : null;
+  if (creator) {
+    try {
+      await botApi().sendMessage(Number(creator.tg_id), text);
+      return;
+    } catch (error) {
+      console.error("muddat hisoboti ustozga ketmadi", creator.id, error);
+    }
+  }
+  if (!chatId) return;
+  try {
+    const topics = await database.topicsOfChat(chatId);
+    const staff = topics.find((topic) => isStaffTopic(topic.name));
+    await botApi().sendMessage(chatId, text, {
+      threadId: staff ? staff.thread_id : task.thread_id ?? undefined,
+    });
+  } catch (error) {
+    console.error("muddat hisoboti guruhga ketmadi", task.id, error);
+  }
+}
+
 async function tick(settings: SettingsRow): Promise<Record<string, number>> {
   const database = db();
   const now = new Date();
-  // Eslatma muddat tugashiga 3 soat qolganda yuboriladi (har vazifaga bir marta).
-  const soon = new Date(now.getTime() + 3 * 3_600_000);
+  // Eslatma muddat tugashiga `reminder_hours_before` soat qolganda (standart 1 soat).
+  const hoursBefore = Math.max(1, Number(settings.reminder_hours_before ?? 1));
+  const soon = new Date(now.getTime() + hoursBefore * 3_600_000);
 
   const upcoming = await database.tasksDueBetween(now, soon);
   let reminded = 0;
   for (const task of upcoming) {
-    const student = task.assigned_user_id ? await database.userById(task.assigned_user_id) : null;
-    // Allaqachon topshirgan o'quvchiga eslatma yubormaymiz.
-    if (student && student.id && await database.hasSubmitted(task.id, student.id)) {
-      await database.updateTask(task.id, { reminded_at: now.toISOString() });
-      continue;
-    }
-    const hours = Math.max(1, Math.round((new Date(task.due_at ?? now).getTime() - now.getTime()) / 3_600_000));
-    const text = fill(T.dueReminder, {
-      title: esc(truncate(task.title ?? task.prompt, 50)),
-      hours,
-    });
-    if (student) await notifyStudent(settings, student, text);
-    else if (task.chat_id) {
+    const chatId = task.chat_id ? Number(task.chat_id) : null;
+    const students = await activeStudentsOf(database, chatId);
+    const submitted = await database.submittedUserIds(task.id);
+    const { missing } = splitSubmitters(students, submitted);
+    const hours = Math.max(
+      1,
+      Math.round((new Date(task.due_at ?? now).getTime() - now.getTime()) / 3_600_000),
+    );
+
+    if (task.kind === "personal" && task.assigned_user_id) {
+      const student = await database.userById(task.assigned_user_id);
+      if (student && !submitted.has(Number(student.id))) {
+        await notifyStudent(settings, student, fill(T.dueReminder, {
+          title: esc(truncate(task.title ?? task.prompt, 50)),
+          hours,
+        }));
+        reminded += 1;
+      }
+    } else if (chatId && missing.length > 0) {
+      // Faqat hali topshirmaganlar belgilanadi; vazifa nomi va muddati aniq yoziladi.
       try {
-        await botApi().sendMessage(Number(task.chat_id), text, {
-          threadId: task.thread_id ?? undefined,
-        });
+        await botApi().sendMessage(chatId, fill(T.dueReminderGroup, {
+          title: esc(truncate(task.title ?? task.prompt, 50)),
+          hours,
+          count: missing.length,
+          names: mentionList(missing),
+        }), { threadId: task.thread_id ?? undefined });
+        reminded += 1;
       } catch (error) {
-        console.error("eslatma yuborilmadi", task.id, error);
+        console.error("guruh eslatmasi yuborilmadi", task.id, error);
       }
     }
     await database.updateTask(task.id, { reminded_at: now.toISOString() });
-    reminded += 1;
   }
 
   const overdue = await database.tasksDueBefore(now);
-  const lines: string[] = [];
   let missed = 0;
+  let reported = 0;
   for (const task of overdue) {
     if (task.kind === "personal" && task.assigned_user_id) {
-      const student = await database.userById(task.assigned_user_id);
-      if (student && !(await database.hasMissedSubmission(task.id, student.id))) {
+      if (!(await database.hasMissedSubmission(task.id, task.assigned_user_id))) {
         const created = await database.createSubmission({
           task_id: task.id,
-          user_id: student.id,
+          user_id: task.assigned_user_id,
           chat_id: task.chat_id,
           thread_id: task.thread_id,
           content_type: "text",
@@ -116,24 +183,22 @@ async function tick(settings: SettingsRow): Promise<Record<string, number>> {
         await database.updateSubmission(created.id, { status: "missed" });
         missed += 1;
       }
-      lines.push(
-        `⌛ <b>${esc(student?.full_name ?? "O'quvchi")}</b> — ` +
-          `${esc(truncate(task.title ?? task.prompt, 50))} (#${task.id})`,
-      );
+    }
+    // Hisobot bir marta: `reported_at` belgisi takror yuborishning oldini oladi.
+    if (!task.reported_at) {
+      await reportDeadline(database, task, task.chat_id ? Number(task.chat_id) : null);
+      await database.updateTask(task.id, {
+        reported_at: now.toISOString(),
+        status: "closed",
+      });
+      reported += 1;
     } else {
       await database.updateTask(task.id, { status: "closed" });
     }
   }
-  if (lines.length > 0) {
-    await sendStaff(
-      settings,
-      `⌛ <b>Muddati o'tgan vazifalar</b>\n\n${lines.join("\n")}\n\n` +
-        `Yangi yetim topshiriqlar: <b>${missed}</b>. Ustoz tekshirib baho qo'yishi mumkin.`,
-    );
-  }
 
   await database.cleanup(new Date(now.getTime() - 7 * 86_400_000));
-  return { reminded, missed };
+  return { reminded, missed, reported };
 }
 
 // ------------------------------------------------------------------------ daily

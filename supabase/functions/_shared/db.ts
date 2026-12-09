@@ -57,6 +57,7 @@ export type TaskPatch = Partial<
     | "attachment_type"
     | "due_at"
     | "reminded_at"
+    | "reported_at"
     | "status"
     | "created_by"
   >
@@ -235,6 +236,18 @@ export class Db {
     } catch (error) {
       console.error("bot_chats tekshirilmadi", error);
       return false;
+    }
+  }
+
+  async chatTitle(chatId: number): Promise<string | null> {
+    try {
+      const { data, error } = await this.client.from("bot_chats").select("title")
+        .eq("chat_id", chatId).maybeSingle<{ title: string | null }>();
+      if (error) throw new Error(error.message);
+      return data?.title ?? null;
+    } catch (error) {
+      console.error("guruh nomi o'qilmadi", error);
+      return null;
     }
   }
 
@@ -813,6 +826,16 @@ export class Db {
     if (error) throw new Error(`submissions update: ${error.message}`);
   }
 
+  /** Shu vazifaga javob yuborgan o'quvchilar (muddat hisoboti uchun). */
+  async submittedUserIds(taskId: number): Promise<Set<number>> {
+    const rows = unwrapMany(
+      await this.client.from("submissions").select("user_id").eq("task_id", taskId)
+        .neq("status", "missed"),
+      "task submitters",
+    ) as { user_id: number }[];
+    return new Set(rows.map((row) => Number(row.user_id)));
+  }
+
   async hasMissedSubmission(taskId: number, userId: number): Promise<boolean> {
     const { count, error } = await this.client.from("submissions")
       .select("id", { count: "exact", head: true })
@@ -1211,6 +1234,7 @@ function normalizeSettings(row: SettingsRow): SettingsRow {
     default_due_hours: Number(row.default_due_hours ?? 48),
     penalty_min_percent: Number(row.penalty_min_percent ?? 40),
     remedial_due_hours: Number(row.remedial_due_hours ?? 24),
+    reminder_hours_before: Number(row.reminder_hours_before ?? 1),
     bot_tasks_per_day: Number(row.bot_tasks_per_day ?? 3),
     ai_tutor_per_day: Number(row.ai_tutor_per_day ?? 100),
     ai_min_confidence: Number(row.ai_min_confidence ?? 0.55),
@@ -1243,6 +1267,7 @@ export function defaultSettings(): SettingsRow {
     default_due_hours: 48,
     penalty_min_percent: 40,
     remedial_due_hours: 24,
+    reminder_hours_before: 1,
     bot_tasks_per_day: 3,
     ai_tutor_per_day: 100,
     ai_min_confidence: 0.55,

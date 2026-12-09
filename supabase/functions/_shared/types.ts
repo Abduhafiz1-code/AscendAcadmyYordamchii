@@ -168,6 +168,8 @@ export interface SettingsRow {
   penalty_min_percent: number;
   /** Qo'shimcha vazifa uchun muddat (soat). */
   remedial_due_hours: number;
+  /** Muddat tugashidan necha soat oldin eslatma yuboriladi. */
+  reminder_hours_before: number;
   bot_tasks_per_day: number;
   ai_tutor_per_day: number;
   /** AI bahosiga avtomatik ishonish uchun minimal ishonch (0–1). */
@@ -214,6 +216,8 @@ export interface TaskRow {
   due_at: string | null;
   status: "active" | "closed" | "deleted";
   reminded_at: string | null;
+  /** Muddat tugagach topshirmaganlar hisoboti yuborilgan vaqt. */
+  reported_at: string | null;
   created_by: number | null;
   created_at: string;
 }

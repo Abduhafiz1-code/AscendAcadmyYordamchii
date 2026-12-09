@@ -111,6 +111,7 @@ export const T = {
     "/ulash — guruhni botga ulash (bo'limlar o'zgarmaydi)\n" +
     "/bolim — joriy bo'lim turini belgilash (vazifa / savollar / reyting / e'tiborsiz)\n" +
     "/settopic homework|chat|announcement — bo'lim rolini tez belgilash\n" +
+    "/hisobot — vazifa bo'yicha topshirganlar va topshirmaganlar ro'yxati\n" +
     "/yonalish speaking — bo'limga yo'nalish nomini berish\n" +
     "/bahola 8 — topshiriqqa reply qilib baho qo'yish\n" +
     "/muddat 3 — vazifaga reply qilib muddat (kun)\n" +
@@ -338,6 +339,16 @@ export const T = {
   dueReminder: "⏰ <b>Eslatma:</b> «{{title}}» vazifasiga {{hours}} soat qoldi.\n" +
     "Javobni vazifaga reply qilib yuboring.",
   overdueStaff: "⌛ <b>Muddat o'tdi</b>\n\n👤 {{name}}\n📝 {{title}}\n\nO'quvchi javob yubormadi.",
+  dueReminderGroup: "⏰ <b>Eslatma:</b> «{{title}}» vazifasiga {{hours}} soat qoldi.\n\n" +
+    "⏳ Hali topshirmaganlar ({{count}}): {{names}}\n\n" +
+    "Javobni shu bo'limga yuboring.",
+  deadlineReport: "⌛ <b>Muddat tugadi</b>\n\n📝 {{title}}\n👥 {{group}}\n\n" +
+    "✅ Topshirganlar: <b>{{submitted}}</b>/{{total}}\n" +
+    "❌ Topshirmaganlar ({{missing}}):\n{{names}}",
+  deadlineReportAll: "⌛ <b>Muddat tugadi</b>\n\n📝 {{title}}\n👥 {{group}}\n\n" +
+    "✅ Hamma topshirdi: <b>{{submitted}}</b>/{{total}}",
+  hisobotNoTask:
+    "Hisobot uchun vazifa xabariga reply qilib /hisobot yuboring yoki /hisobot &lt;vazifa raqami&gt;.",
 
   // --- panel ---
   panelTitle: "🛠 <b>Ustoz paneli</b>\n\nKerakli bo'limni tanlang:",
