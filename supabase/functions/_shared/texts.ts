@@ -110,6 +110,7 @@ export const T = {
     "<b>Guruhda — boshqaruv:</b>\n" +
     "/ulash — guruhni botga ulash (bo'limlar o'zgarmaydi)\n" +
     "/bolim — joriy bo'lim turini belgilash (vazifa / savollar / reyting / e'tiborsiz)\n" +
+    "/settopic homework|chat|announcement — bo'lim rolini tez belgilash\n" +
     "/yonalish speaking — bo'limga yo'nalish nomini berish\n" +
     "/bahola 8 — topshiriqqa reply qilib baho qo'yish\n" +
     "/muddat 3 — vazifaga reply qilib muddat (kun)\n" +
@@ -312,6 +313,11 @@ export const T = {
     "Bo'lim turini o'zgartirish uchun kerakli bo'limda /bolim yuboring.",
   needGroup: "Bu buyruq faqat guruhda ishlaydi.",
   useTopic: "Iltimos, javobni ustoz vazifa tashlagan yo'nalish bo'limiga yuboring.",
+  wrongTopic:
+    "🙋 Bu bo'lim e'lon va reyting uchun. Vazifaga javobingizni <b>Vazifa</b> bo'limiga yuboring.",
+  settopicSet: "✅ «{{name}}» bo'limining roli: <b>{{role}}</b>",
+  settopicBad:
+    "Rol nomi noto'g'ri. Masalan: /settopic homework · /settopic chat · /settopic announcement",
 
   // --- vazifalar / topshirish ---
   tasksTitle: "📌 <b>Vazifalarim</b>",

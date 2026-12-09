@@ -791,6 +791,12 @@ export async function handleSubmission(
   }
 
   await react(REACTION.seen);
+  // Qabul qilingan xabar logga yoziladi — qaysi topshiriq qanday javobga bog'landi.
+  console.log(
+    `accepted: task=${task.id} kind=${task.kind} submission=${submission.id} ` +
+      `chat=${ctx.chatId} thread=${ctx.threadId ?? "-"} user=${student.id} ` +
+      `type=${content.contentType}`,
+  );
 
   if (options.forceManual) {
     await markManual(

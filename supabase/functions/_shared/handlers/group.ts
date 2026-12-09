@@ -36,6 +36,17 @@ const TOPIC_TYPE_LABEL: Record<string, string> = {
   ignore: "🚫 E'tiborsiz",
 };
 
+/**
+ * O'tkazib yuborilgan xabar sababi logga yoziladi (`skipped: reason=...`).
+ * Shu bilan qaysi xabar nima uchun o'tib ketayotganini logdan ko'rish mumkin.
+ */
+function logSkip(ctx: AppContext, reason: string, extra: string = ""): void {
+  console.log(
+    `skipped: reason=${reason} update=${ctx.update.update_id} chat=${ctx.chatId} ` +
+      `thread=${ctx.threadId ?? "-"} user=${ctx.sender.id}${extra ? ` ${extra}` : ""}`,
+  );
+}
+
 function topicNameOf(ctx: AppContext): string | null {
   const message = ctx.message;
   return message?.forum_topic_created?.name ??
@@ -144,6 +155,48 @@ async function repairIgnoredTopic(ctx: AppContext, topic: TopicRow): Promise<Top
     }),
   );
   return updated;
+}
+
+/**
+ * /settopic homework|chat|announcement|questions — bo'lim rolini tez belgilash.
+ * `/bolim` dagi tugmalar bilan bir xil natija beradi.
+ */
+const SETTOPIC_ROLES: Record<string, { type: TopicRow["type"]; role: string }> = {
+  homework: { type: "task", role: "📝 Vazifa (homework)" },
+  vazifa: { type: "task", role: "📝 Vazifa (homework)" },
+  task: { type: "task", role: "📝 Vazifa (homework)" },
+  chat: { type: "ignore", role: "💬 Suhbat (chat)" },
+  suhbat: { type: "ignore", role: "💬 Suhbat (chat)" },
+  announcement: { type: "announce", role: "📣 E'lon (announcement)" },
+  elon: { type: "announce", role: "📣 E'lon (announcement)" },
+  "e'lon": { type: "announce", role: "📣 E'lon (announcement)" },
+  questions: { type: "questions", role: "❓ Savollar (questions)" },
+  savollar: { type: "questions", role: "❓ Savollar (questions)" },
+};
+
+async function setTopicRole(ctx: AppContext, raw: string): Promise<void> {
+  if (!ctx.isTeacher && !ctx.isAdmin) {
+    await reply(ctx, T.onlyStaff);
+    return;
+  }
+  if (!ctx.isGroup) {
+    await reply(ctx, T.needGroup);
+    return;
+  }
+  const role = SETTOPIC_ROLES[raw.trim().toLowerCase()];
+  if (!role) {
+    await reply(ctx, T.settopicBad);
+    return;
+  }
+  const topic = await trackTopic(ctx);
+  await ctx.db.updateTopic(topic.id, { type: role.type, announced: true });
+  await reply(
+    ctx,
+    fill(T.settopicSet, {
+      name: esc(topic.name ?? `#${topic.thread_id}`),
+      role: role.role,
+    }),
+  );
 }
 
 /** /bolim — bo'lim turini belgilash (kodga ID qotirilmagan). */
@@ -719,7 +772,10 @@ async function routeGroupMessage(
   const message = ctx.message;
   if (!message) return;
   // Forum General: suhbat, vazifa ham, javob ham emas.
-  if (isForumGeneral(ctx)) return;
+  if (isForumGeneral(ctx)) {
+    logSkip(ctx, "forum_general");
+    return;
+  }
   const student = route.type === "student" ? await ctx.db.userById(route.userId) : null;
   const content = extractContent(message);
   const replyTo = message.reply_to_message;
@@ -732,18 +788,35 @@ async function routeGroupMessage(
     return;
   }
   // Boshqa bo'limlarda (General, ustozlar, noma'lum) bot jim turadi — spam yo'q.
-  if (route.type === "staff" && !repliedTask) return;
+  if (route.type === "staff" && !repliedTask) {
+    logSkip(ctx, "staff_topic");
+    return;
+  }
   if (route.type === "ignored" && !repliedTask) {
     // «Ustozlar» bo'limi: bot aralashmaydi (u yerda vazifa ham berilmaydi).
-    if (isStaffTopic(topic?.name)) return;
+    if (isStaffTopic(topic?.name)) {
+      logSkip(ctx, "staff_topic");
+      return;
+    }
     // «Reyting / e'lon» bo'limi: vazifa va o'quvchi javobi qabul qilinmaydi.
-    if (classifyTopicName(topic?.name).type === "announce") return;
+    if (topic?.type === "announce" || classifyTopicName(topic?.name).type === "announce") {
+      // O'quvchi noto'g'ri bo'limga javob tashlasa — jimgina yo'qolmasin, yo'naltiramiz.
+      if (!ctx.isTeacher && content && !isChatterNotSubmission(content, false)) {
+        await reply(ctx, T.wrongTopic);
+      }
+      logSkip(ctx, "announce_topic");
+      return;
+    }
     if (!ctx.isTeacher) {
-      if (!content || isChatterNotSubmission(content, false)) return;
+      if (!content || isChatterNotSubmission(content, false)) {
+        logSkip(ctx, "chatter", `type=${content?.contentType ?? "none"}`);
+        return;
+      }
       // Bo'lim turi belgilanmagan bo'lsa ham, unda faol vazifa bo'lsa javobni qabul qilamiz.
       const open = await ctx.db.latestTaskInThread(ctx.chatId, ctx.threadId);
       if (!open) {
         if (topic) await askTopicTypeOnce(ctx, topic);
+        logSkip(ctx, "unknown_topic_no_task");
         return;
       }
     }
@@ -763,8 +836,14 @@ async function routeGroupMessage(
     ) return;
     if (!content) return;
     // Ustoz ham suhbatlashadi: mavjud xabarga izoh yoki qisqa "yaxshi/ok" — yangi vazifa emas.
-    if (replyTo && !replyTo.forum_topic_created && !hasMedia(content)) return;
-    if (isTeacherChatter(content, topic?.name ?? null)) return;
+    if (replyTo && !replyTo.forum_topic_created && !hasMedia(content)) {
+      logSkip(ctx, "teacher_reply");
+      return;
+    }
+    if (isTeacherChatter(content, topic?.name ?? null)) {
+      logSkip(ctx, "teacher_chatter");
+      return;
+    }
     await createTaskFromContent(ctx, kind, content, { assignedUserId: student?.id ?? null });
     // Turi belgilanmagan bo'limda vazifa saqlanib qoldi — ustozga bir marta eslatamiz.
     if (route.type === "ignored" && topic) await announceAutoTaskTopic(ctx, topic);
@@ -777,7 +856,11 @@ async function routeGroupMessage(
   const sender = await ensureUser(ctx);
   const canSubmit = sender.status === "active" &&
     (sender.role === "student" || sender.role === "admin");
-  if (!canSubmit) return; // bloklangan / rad etilgan / ustoz
+  if (!canSubmit) {
+    // Bloklangan / rad etilgan / ustoz. Ustoz javobi vazifa sifatida saqlanmaydi.
+    logSkip(ctx, "not_active_student", `role=${sender.role} status=${sender.status}`);
+    return;
+  }
 
   if (route.type === "student" && student && student.id !== sender.id) return;
 
@@ -805,6 +888,7 @@ async function routeGroupMessage(
     if (route.type === "tasks" || route.type === "self_study" || route.type === "student") {
       await reply(ctx, T.noTaskInTopic);
     }
+    logSkip(ctx, "no_open_task", `route=${route.type}`);
     return;
   }
   if (task.status !== "active") {
@@ -1122,6 +1206,7 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
   const linked = Number(settings.group_chat_id) === ctx.chatId ||
     (await ctx.db.isLinkedChat(ctx.chatId));
   if (!linked) {
+    logSkip(ctx, "group_not_linked");
     if (isCommand(text, "/start")) await reply(ctx, T.groupNotLinked);
     return;
   }
@@ -1152,6 +1237,10 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
 
   if (isCommand(text, "/bolim")) {
     await showTopicType(ctx);
+    return;
+  }
+  if (isCommand(text, "/settopic")) {
+    await setTopicRole(ctx, commandArgs(text, "/settopic"));
     return;
   }
   if (isCommand(text, "/yonalish")) {
