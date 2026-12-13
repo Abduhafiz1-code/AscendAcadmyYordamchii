@@ -108,6 +108,9 @@ Ustoz vazifa tashlaganda bot **shaxsiy chatga qisqa tasdiq** yuboradi: vazifa ra
 - Muddat tugagach topshirmaganlar ro'yxati **faqat shu vazifani bergan ustozga** shaxsiy xabar bilan ketadi: vazifa nomi, guruh nomi, topshirganlar soni va topshirmaganlar ismi. Ustoz bilan chat boshlanmagan bo'lsa, ro'yxat o'sha guruhning «Ustozlar» bo'limiga tushadi.
 - Har bir vazifa uchun hisobot **bir marta** yuboriladi (`tasks.reported_at`), bot qayta ishga tushsa ham takrorlanmaydi.
 - Guruhda darhol ko'rish uchun: vazifa xabariga reply qilib `/hisobot` yoki `/hisobot <vazifa raqami>`.
+- **Kech javob yo'qolmaydi:** muddat o'tgandan keyin yoki yopilgan vazifaga yuborilgan javob saqlanadi va ustozga qo'lda tekshirishga ketadi (ball avtomatik qo'shilmaydi). O'quvchi buni shaxsiy chatda ko'radi.
+- Yopilgan vazifa bo'limdagi yangi ishga to'sqincha bo'lmaydi: vazifa bo'limida faol vazifa bo'lmasa, o'quvchi yuborgan ish ixtiyoriy vazifa sifatida baholanadi.
+- **Vazifaga aloqasiz javob** (boshqa rasm yoki matn) baholanmaydi va ball berilmaydi: o'quvchi topshiriq bo'yicha qayta yuborishga chaqiriladi (log: `off_topic:`).
 
 ### Ixtiyoriy vazifa
 
@@ -121,6 +124,8 @@ Bo'limda ustoz vazifasi bo'lmasa, o'quvchi o'zi yuborgan mashq ham baholanadi: m
 | AI ishonchi past, fayl o'qilmadi, «topshira olmadim» | 👀 va ustozga yuboriladi (tugmalar bilan baholaydi) |
 | Self study / bot vazifasi | bajarilsa qat'iy ball (sozlamalarda) |
 | Qayta topshirish | **eng yaxshi** ball saqlanadi (pasaymaydi) |
+| Muddat o'tgandan keyingi javob | ustozga qo'lda tekshirishga ketadi (ball avtomatik qo'shilmaydi) |
+| Javob topshiriqqa aloqasiz | baholanmaydi, ball berilmaydi |
 | Kuniga hech narsa topshirilmasa | jarima (panelda 0 qilib o'chirish mumkin) |
 
 ### AI modellari
@@ -151,7 +156,7 @@ O'quvchi `/fikr` yoki «💬 Fikr bildirish» bilan yozadi → `feedback` jadval
 ## Testlar
 
 ```bash
-npm test      # 89 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari, birgalikda o'qish qoidalari
+npm test      # 90 ta test: bo'lim tanish, General, oddiy guruh, reaksiya oqimi, avto-ro'yxat, DM, onboarding, AI transkripsiya, muddat tahlili, MIME/.docx, reyting rasmi, guruh buyruqlari, birgalikda o'qish qoidalari
 npm run check # tip tekshiruvi
 ```
 

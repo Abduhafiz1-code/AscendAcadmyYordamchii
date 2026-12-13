@@ -243,7 +243,8 @@ export const T = {
   taskConfirmedNoDue: "⏰ <b>Vazifa #{{id}} qabul qilindi</b>, lekin matndan muddat topilmadi.\n\n" +
     "📝 {{prompt}}\n\nUstoz, vazifa xabariga reply qilib <code>/muddat 3 kun</code> " +
     "(yoki <code>/muddat 6 soat</code>) yuboring.\n" +
-    "Hozircha standart muddat: <b>{{hours}} soat</b>. Muddat o'tsa javoblar qabul qilinmaydi.",
+    "Hozircha standart muddat: <b>{{hours}} soat</b>. Muddat o'tsa javob ustozga qo'lda " +
+    "tekshirishga ketadi (ball avtomatik qo'shilmaydi).",
   topicsHealthTitle: "🧩 <b>Bo'limlar holati</b> ({{count}})",
   topicsHealthEmpty: "Hali bo'lim ko'rilmagan. Bot bo'limlarni ulardagi birinchi xabardan taniydi.",
 
@@ -326,8 +327,14 @@ export const T = {
   taskLine: "{status} <b>#{{id}}</b> · {{kind}} · {{title}}\n   {{points}}",
   noActiveTask: "Faol vazifa topilmadi. Ustoz vazifa yuborgach, unga reply qilib javob bering.",
   noTaskInTopic:
-    "🔓 Bu bo'limda hozircha faol vazifa yo'q. Ustoz vazifa tashlaganda javobni shu bo'limga yuboring.",
+    "🔓 Bu bo'limda hozircha faol vazifa yo'q. Ustoz vazifa tashlaganda javobni shu bo'limga yuboring.\n" +
+    "Xohlasangiz, o'zingiz mashq yuboring — uni ham baholayman.",
   taskExpired: "⏰ Bu vazifaning muddati o'tgan. Ustozga murojaat qiling.",
+  taskLateAccepted: "⏰ <b>Muddat o'tgan</b>, lekin javobingiz yo'qolmadi.\n\n" +
+    "Javobni ustozga qo'lda tekshirishga yubordim. Ball ustoz bahosidan keyin qo'shiladi.",
+  alreadyGraded: "✅ Bu vazifa allaqachon baholangan. Qayta topshirish kerak bo'lsa, ustozga yozing.",
+  dmOffTopic: "❗️ Javobingiz topshiriqqa mos kelmadi.\n\n📝 {{task}}\n\n" +
+    "Iltimos, aynan shu vazifa bo'yicha javob yuboring.",
   attemptsExhausted:
     "Bu vazifa uchun urinishlar tugadi. Javobingiz ustozga qo'lda tekshirishga yuborildi.",
   fileTooLarge:

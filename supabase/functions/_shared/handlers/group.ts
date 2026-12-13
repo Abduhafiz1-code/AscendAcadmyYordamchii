@@ -918,47 +918,46 @@ async function routeGroupMessage(
   const candidates = await ctx.db.answerableTasksInChat(sender.id, ctx.chatId);
   const task = repliedTask ??
     (content ? await chooseAnswerTask(ctx, candidates, route, content) : null);
+  const realSubmission = content !== null && !isChatterNotSubmission(content, Boolean(repliedTask));
+  const canStartOwnTask = route.type === "tasks" || route.type === "self_study" ||
+    route.type === "student";
   if (!task) {
     if (route.type === "ignored" && topic && !topic.announced && !ctx.isTeacher) {
       await askTopicTypeOnce(ctx, topic);
     }
-    // Bo'limda yopilgan yoki muddati o'tgan vazifa bo'lsa — jim qolmay, tushuntiramiz.
     const previous = await ctx.db.lastTaskInThreadAnyStatus(ctx.chatId, ctx.threadId);
-    if (previous && previous.status !== "active") {
-      await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.think);
-      await reply(ctx, T.taskExpired);
-      return;
-    }
-    // Faol vazifa bor, lekin bu o'quvchi uni allaqachon topshirgan — jim, faqat reaksiya.
-    if (previous) {
+    // Faol vazifa bor, lekin bu o'quvchi uni allaqachon baholagan — jim qolmaymiz.
+    if (previous && previous.status === "active") {
       await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.nothing);
+      await dmStudent(ctx, sender, T.alreadyGraded, {
+        nudgeIn: { chatId: ctx.chatId, threadId: ctx.threadId, replyTo: message.message_id },
+      });
       return;
     }
-    // Bo'limda ustoz vazifasi yo'q: o'quvchi o'zi boshlagan mashq bo'lsa — baholaymiz.
-    if (
-      content && !isChatterNotSubmission(content, false) &&
-      (route.type === "tasks" || route.type === "self_study")
-    ) {
+    // Bo'limda faol vazifa yo'q: o'quvchi o'zi boshlagan mashq baholanadi.
+    // Eski yopilgan vazifa yangi ishni to'smaydi — "muddat o'tgan" faqat o'sha
+    // vazifaga reply qilinganda aytiladi.
+    if (realSubmission && canStartOwnTask) {
       await submitOptionalTask(ctx, sender, content);
       return;
     }
     // Bo'limda umuman vazifa yo'q: reaksiya va qisqa tushuntirish (jim qolmaydi).
     await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.nothing);
-    if (route.type === "tasks" || route.type === "self_study" || route.type === "student") {
-      await reply(ctx, T.noTaskInTopic);
-    }
+    if (canStartOwnTask) await reply(ctx, T.noTaskInTopic);
     logSkip(ctx, "no_open_task", `route=${route.type}`);
     return;
   }
+  if (task.status === "deleted") return;
+  // Yopilgan vazifaga kech javob: yo'qotmaymiz, ustoz qo'lda baholaydi.
   if (task.status !== "active") {
-    await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.think);
-    await reply(ctx, T.taskExpired);
-    return;
-  }
-  // Muddat o'tgan bo'lsa javob qabul qilinmaydi (ustoz /muddat bilan uzaytira oladi).
-  if (task.due_at && new Date(task.due_at).getTime() < Date.now()) {
-    await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.think);
-    await reply(ctx, T.taskExpired);
+    if (!realSubmission) {
+      await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.think);
+      return;
+    }
+    await handleSubmission(ctx, task, sender, {
+      forceManual: true,
+      forceManualReason: "Yopilgan vazifaga kech javob",
+    });
     return;
   }
   if ((task.kind === "personal" || task.kind === "bot") && task.assigned_user_id !== sender.id) {

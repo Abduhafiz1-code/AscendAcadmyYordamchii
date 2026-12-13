@@ -248,8 +248,6 @@ export async function dmStudent(
       ).catch(() => undefined);
     }
   }
-  if (student.dm_open) await ctx.db.updateUser(student.id, { dm_open: false });
-
   const nudge = options.nudgeIn;
   const last = student.dm_nudged_at ? new Date(student.dm_nudged_at).getTime() : 0;
   if (nudge && Date.now() - last > NUDGE_EVERY_MS) {
@@ -427,6 +425,8 @@ async function markManual(
   student: UserRow,
   reason: string,
   ai?: GradeResult | null,
+  /** O'quvchiga ketadigan matn (standart: "ustoz tekshiradi"). */
+  studentText?: string,
 ): Promise<void> {
   await ctx.db.updateSubmission(submission.id, {
     status: "manual",
@@ -441,7 +441,11 @@ async function markManual(
       : {}),
   });
   // Guruhda 👀 reaksiya qoladi; izoh shaxsiy chatga ketadi.
-  await sendToStudent(ctx, submission, fill(T.dmManual, { task: taskLabel(task) }));
+  await sendToStudent(
+    ctx,
+    submission,
+    studentText ?? fill(T.dmManual, { task: taskLabel(task) }),
+  );
   await forwardToStaff(ctx, submission, task, student, reason, ai);
 }
 
@@ -624,6 +628,23 @@ export async function gradeAndDeliver(
     return;
   }
 
+  // Vazifaga aloqasiz javob (boshqa rasm yoki matn) baholanmaydi: ball berilmaydi,
+  // o'quvchi topshiriq bo'yicha qayta yuborishga chaqiriladi.
+  if (!result.relevant && task.kind !== "optional") {
+    await ctx.db.updateSubmission(submission.id, {
+      status: "rejected",
+      ai_score: result.score,
+      ai_feedback: result.feedback,
+      ai_confidence: result.confidence,
+      ai_model: result.model,
+      ai_provider: result.provider,
+    });
+    await sendToStudent(ctx, submission, fill(T.dmOffTopic, { task: taskLabel(task) }));
+    await react(REACTION.think);
+    console.log(`off_topic: task=${task.id} submission=${submission.id} user=${student.id}`);
+    return;
+  }
+
   // Qo'l yozuvini zaxira AI baholamaydi (4.3.5): ustoz tekshiradi.
   if ((prepared.imageCount ?? 0) > 0 && result.provider === "groq") {
     await markManual(
@@ -766,11 +787,15 @@ export async function handleSubmission(
     return;
   }
 
-  // Muddat o'tgan bo'lsa javob qabul qilinmaydi (ustoz /muddat 3 kun bilan uzaytiradi).
-  if (task.due_at && new Date(task.due_at).getTime() < Date.now()) {
-    await react(REACTION.think);
-    await dmStudent(ctx, student, T.taskExpired, { nudgeIn });
-    return;
+  // Muddat o'tgan bo'lsa ham javob yo'qolmaydi: ustoz qo'lda baholaydi, ball avtomatik
+  // qo'shilmaydi. Ustoz /muddat bilan muddatni uzaytirsa — odatdagi baholash ishlaydi.
+  const overdue = Boolean(task.due_at && new Date(task.due_at).getTime() < Date.now());
+  if (overdue && !options.forceManual) {
+    options = {
+      ...options,
+      forceManual: true,
+      forceManualReason: options.forceManualReason ?? "Muddatdan keyin yuborilgan",
+    };
   }
 
   const attempts = await ctx.db.attemptsFor(task.id, student.id);
@@ -817,6 +842,8 @@ export async function handleSubmission(
       task,
       student,
       options.forceManualReason ?? "Qo'lda tekshirish so'ralgan",
+      null,
+      overdue ? T.taskLateAccepted : undefined,
     );
     return;
   }

@@ -232,6 +232,10 @@ class FakeDb {
   taskById(id: number) {
     return Promise.resolve(this.tasks.find((t) => t.id === id) ?? null);
   }
+  updateTask(id: number, patch: Record<string, unknown>) {
+    Object.assign(this.tasks.find((t) => t.id === id)!, patch);
+    return Promise.resolve();
+  }
   taskByMessage(chatId: number, messageId: number) {
     return Promise.resolve(
       this.tasks.find((t) => t.chat_id === chatId && t.message_id === messageId) ?? null,
@@ -881,6 +885,33 @@ Deno.test("bo'limda vazifa yo'q bo'lsa, o'quvchi mashqi ixtiyoriy vazifa sifatid
   assertEquals(db.tasks[0].kind, "optional");
   assertEquals(db.subs.length, 1, "javob saqlanishi kerak");
   assertEquals(tg.reactions.at(-1)?.emoji, "👀");
+});
+
+Deno.test("yopilgan vazifadan keyin yuborilgan ish baholanadi, 'muddat o'tgan' deyilmaydi", async () => {
+  stubAi(9);
+  try {
+    const { db, tg, ctxFor } = setup();
+    await handleGroup(
+      ctxFor(TEACHER, { text: "Writing: 8 ta gap yozing", reply_to_message: topicStart("Writing") }, 5),
+    );
+    // Worker muddat tugagach vazifani yopadi.
+    db.tasks[0].status = "closed";
+    tg.sent.length = 0;
+    await handleGroup(
+      ctxFor(
+        { id: 604, first_name: "Kamola" },
+        { photo: [{ file_id: "p", file_unique_id: "pu" }] },
+        5,
+      ),
+    );
+    assertEquals(db.tasks.length, 2, "yangi ish alohida baholanishi kerak");
+    assertEquals(db.tasks[1].kind, "optional");
+    assertEquals(db.subs.length, 1, "javob saqlanishi kerak");
+    const groupText = tg.inGroup().map((m) => m.text).join("\n");
+    assert(!groupText.includes("muddat"), "eski yopilgan vazifa yangi ishni to'smaydi");
+  } finally {
+    restoreAi();
+  }
 });
 
 Deno.test("bo'limda vazifa yo'q bo'lsa, suhbat xabariga 🤷 reaksiya va tushuntirish", async () => {

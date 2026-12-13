@@ -43,6 +43,8 @@ export interface GradeResult {
   feedback: string;
   confidence: number;
   done: boolean;
+  /** Javob topshiriqqa aloqadormi (boshqa rasm/matn bo'lsa false). */
+  relevant: boolean;
   model: string;
   /** Javob bergan provayder (submissions.ai_provider ga yoziladi). */
   provider: AiProvider;
@@ -620,9 +622,11 @@ Qoidalar:
 - Rasm xira yoki yozuv o'qilmasa, matnni taxmin qilma va confidence ni pasaytir.
 - feedback 1–3 gap: aniq xato va kuchli tomonni ayt, umumiy gap yozma.
 - Agar topshiriq "self study" yoki "kunlik mashq" bo'lsa, done = topshiriq haqiqatan bajarilganmi.
-- Javob vazifaga aloqador bo'lmasa yoki bo'sh bo'lsa: score 0.5, done false.
+- Javob vazifaga aloqador bo'lmasa yoki bo'sh bo'lsa: score 0.5, done false, relevant false.
+- relevant = false faqat javob butunlay boshqa narsa bo'lsa (boshqa fan, rasm, suhbat).
+  Kichik xato, qisqa javob yoki past sifat — relevant true.
 - Hech qachon 0.5 dan past yoki 10 dan yuqori baho berma.
-- Faqat quyidagi JSON ni qaytar: {"score": number, "feedback": string, "confidence": number, "done": boolean}
+- Faqat quyidagi JSON ni qaytar: {"score": number, "feedback": string, "confidence": number, "done": boolean, "relevant": boolean}
 - confidence — 0 dan 1 gacha ishonch darajasi.`;
 
 /**
@@ -743,8 +747,10 @@ export async function gradeSubmission(input: GradeInput): Promise<GradeResult> {
     ? Math.min(1, Math.max(0, rawConfidence))
     : 0.7;
   const done = typeof parsed.done === "boolean" ? parsed.done : score >= 6;
+  // AI maydonni qaytarmasa, javob aloqador deb qabul qilinadi (eski javoblar buzilmasin).
+  const relevant = typeof parsed.relevant === "boolean" ? parsed.relevant : true;
 
-  return { score, feedback, confidence, done, model, provider };
+  return { score, feedback, confidence, done, relevant, model, provider };
 }
 
 // --------------------------------------------------------- qo'lyozmani o'qish

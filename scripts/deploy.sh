@@ -13,7 +13,7 @@ if [[ -f .env ]]; then set -a; source .env; set +a; fi
 : "${TELEGRAM_WEBHOOK_SECRET:?TELEGRAM_WEBHOOK_SECRET kerak (.env)}"
 
 echo "1/5 → baza (migrationlar)"
-npx supabase db push
+npx supabase db push --remote
 
 echo "2/5 → Edge Functions"
 npx supabase functions deploy telegram --no-verify-jwt
