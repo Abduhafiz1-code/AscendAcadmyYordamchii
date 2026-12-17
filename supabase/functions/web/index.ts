@@ -7,6 +7,7 @@
 // Ommaviy reyting anon + public_rating(token) funksiyasi orqali ishlaydi.
 import { answerQuestion, pingProviders } from "../_shared/ai.ts";
 import { env } from "../_shared/env.ts";
+import { randomToken, slugify } from "../_shared/logic/token.ts";
 import { botApi } from "../_shared/telegram.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 
@@ -137,21 +138,6 @@ function sinceFor(period: string): string {
   if (period === "month") return new Date(Date.now() - 30 * 86_400_000).toISOString();
   if (period === "all" || period === "custom") return "2020-01-01T00:00:00.000Z";
   return new Date(Date.now() - 7 * 86_400_000).toISOString();
-}
-
-function slugify(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[^a-z0-9\u0400-\u04ff]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 40) || "reyting";
-}
-
-function randomToken(bytes = 24): string {
-  const data = crypto.getRandomValues(new Uint8Array(bytes));
-  let binary = "";
-  for (const byte of data) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 /** Ommaviy reytingda ism: "Ism Familiya" → "Ism F." */
@@ -677,11 +663,13 @@ async function overview(req: Request, actor: Actor, db: SupabaseClient): Promise
   }
 
   const trendStart = new Date(Date.now() - 14 * 86_400_000).toISOString();
-  const { data: trendRows } = await db.from("submissions").select("created_at, final_score, ai_score")
+  const { data: trendRows } = await db.from("submissions").select("created_at, state, final_score, ai_score")
     .gte("created_at", trendStart).order("created_at", { ascending: false }).limit(4000);
   const inbox = new Map<string, number>();
   const graded = new Map<string, number>();
   for (const row of trendRows ?? []) {
+    // Uzrli (excused) yozuv — o'quvchi javobi emas: hisobotga kirmaydi.
+    if (String(row.state ?? "") === "uzrli") continue;
     const key = String(row.created_at).slice(0, 10);
     inbox.set(key, (inbox.get(key) ?? 0) + 1);
     if (row.final_score != null || row.ai_score != null) {
@@ -694,9 +682,13 @@ async function overview(req: Request, actor: Actor, db: SupabaseClient): Promise
     graded: graded.get(day.key) ?? 0,
   }));
 
-  const scored = submissions.filter((row) => row.final_score != null || row.ai_score != null);
+  // final_score = null (uzrli yoki baholanmagan) => NaN emas, hisobga kirmaydi.
+  const isScoredRow = (row: Record<string, unknown>) =>
+    String(row.state ?? "") !== "uzrli" && (row.final_score != null || row.ai_score != null);
+  const scored = submissions.filter(isScoredRow);
   const avgScore = scored.length > 0
-    ? scored.reduce((sum, row) => sum + num(row.final_score ?? row.ai_score), 0) / scored.length
+    ? scored.reduce((sum, row) =>
+      sum + (row.final_score != null ? num(row.final_score) : num(row.ai_score)), 0) / scored.length
     : 0;
   const confidences = scored.map((row) => num(row.ai_confidence)).filter((value) => value > 0);
   const avgConfidence = confidences.length > 0
@@ -711,7 +703,7 @@ async function overview(req: Request, actor: Actor, db: SupabaseClient): Promise
     return {
       name: user?.full_name ?? "O'quvchi",
       group: user?.group_name ?? "",
-      score: row.final_score ?? row.ai_score ?? null,
+      score: String(row.state ?? "") === "uzrli" ? null : row.final_score ?? row.ai_score ?? null,
       provider: row.ai_provider ?? "—",
       time: String(row.created_at),
       status: row.state ?? row.status,
@@ -1196,14 +1188,16 @@ async function aiView(actor: Actor, db: SupabaseClient, req: Request, test: bool
   const { data: recent } = await db.from("submissions")
     .select("id, created_at, status, state, ai_score, final_score, ai_confidence, ai_provider, users(full_name)")
     .order("created_at", { ascending: false }).limit(20);
-  const decisions = (recent ?? []).map((row) => ({
-    name: (row.users as { full_name?: string | null } | null)?.full_name ?? "O'quvchi",
-    kind: "javob",
-    score: row.final_score ?? row.ai_score ?? null,
-    confidence: row.ai_confidence ?? 0,
-    provider: row.ai_provider ?? "—",
-    time: row.created_at,
-  }));
+  const decisions = (recent ?? [])
+    .filter((row) => String(row.state ?? "") !== "uzrli")
+    .map((row) => ({
+      name: (row.users as { full_name?: string | null } | null)?.full_name ?? "O'quvchi",
+      kind: "javob",
+      score: row.final_score ?? row.ai_score ?? null,
+      confidence: row.ai_confidence ?? 0,
+      provider: row.ai_provider ?? "—",
+      time: row.created_at,
+    }));
 
   return json(req, {
     enabled: settings?.ai_enabled !== false,

@@ -22,7 +22,9 @@
         "npm:@resvg/resvg-wasm@^2.6.2",
         "npm:@supabase/supabase-js@^2.119.0",
         "npm:deno@^2.9.6",
-        "npm:satori@~0.63.2"
+        "npm:docker@1",
+        "npm:satori@~0.63.2",
+        "npm:supabase@^3.6.0"
       ]
     }
   }

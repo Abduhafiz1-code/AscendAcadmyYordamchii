@@ -72,6 +72,14 @@ export function periodKeyboard(current: string, prefix = "lb"): TgReplyMarkup {
   ]]);
 }
 
+/** /uzrli tasdig'i (tekshirilgan javobni uzrli qilishdan oldin). */
+export function excuseConfirmKeyboard(submissionId: number): TgReplyMarkup {
+  return inline([[
+    { text: "✅ Ha", callback_data: `uz:ok:${submissionId}` },
+    { text: "❌ Yo'q", callback_data: `uz:no:${submissionId}` },
+  ]]);
+}
+
 const SCORES = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0.5];
 
 export function gradeKeyboard(submissionId: number): TgReplyMarkup {

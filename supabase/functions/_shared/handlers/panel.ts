@@ -5,6 +5,7 @@ import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
 import { panelKeyboard, settingsKeyboard, topicsListKeyboard } from "../ui.ts";
 import { fmtDateTime } from "../logic/format.ts";
 import { renderHealth } from "./health.ts";
+import { effectiveState } from "../logic/workflow.ts";
 import type { TgReplyMarkup, UserRow } from "../types.ts";
 
 const STATUS_ICON: Record<string, string> = {
@@ -38,9 +39,11 @@ export async function renderResults(ctx: AppContext, user: UserRow): Promise<str
     lines.push("", "🕘 <b>Oxirgi topshiriqlar</b>");
     for (const submission of submissions) {
       const task = await ctx.db.taskById(submission.task_id);
-      const score = submission.final_score ?? submission.ai_score;
+      const state = effectiveState(submission);
+      const score = state === "uzrli" ? null : (submission.final_score ?? submission.ai_score);
+      const icon = state === "uzrli" ? "🕊" : (STATUS_ICON[submission.status] ?? "•");
       lines.push(
-        `${STATUS_ICON[submission.status] ?? "•"} ${esc(truncate(task?.title ?? "Vazifa", 32))}` +
+        `${icon} ${esc(truncate(task?.title ?? "Vazifa", 32))}` +
           ` · ${score === null ? "—" : `${fmtPoints(score)}/10`}`,
       );
     }

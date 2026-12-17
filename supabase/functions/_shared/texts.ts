@@ -332,6 +332,10 @@ export const T = {
   taskExpired: "⏰ Bu vazifaning muddati o'tgan. Ustozga murojaat qiling.",
   taskLateAccepted: "⏰ <b>Muddat o'tgan</b>, lekin javobingiz yo'qolmadi.\n\n" +
     "Javobni ustozga qo'lda tekshirishga yubordim. Ball ustoz bahosidan keyin qo'shiladi.",
+  taskLateRejected: "⏰ <b>Muddat o'tdi.</b>\n\n📝 {{task}}\n\n" +
+    "Bu vazifa uchun kechikkan javob qabul qilinmaydi. Ball qo'shilmadi.",
+  resubmitNotAllowed: "🔒 <b>Qayta topshirish mumkin emas</b>\n\n📝 {{task}}\n\n" +
+    "Bu vazifa uchun javobingiz allaqachon qabul qilingan. Ustozga murojaat qiling.",
   alreadyGraded: "✅ Bu vazifa allaqachon baholangan. Qayta topshirish kerak bo'lsa, ustozga yozing.",
   dmOffTopic: "❗️ Javobingiz topshiriqqa mos kelmadi.\n\n📝 {{task}}\n\n" +
     "Iltimos, aynan shu vazifa bo'yicha javob yuboring.",
@@ -442,6 +446,29 @@ export const T = {
   dmTeacherScore: "📬 <b>Ustoz bahosi</b>\n📝 {{task}}\n\n👨‍🏫 <b>{{score}}/10</b>\n💬 {{feedback}}",
   dmRetry:
     "🔁 <b>Qayta topshirish mumkin</b>\n📝 {{task}}\n\nYaxshilangan javobingizni bo'limga yuboring.",
+  excuseUsage:
+    "ℹ️ <b>/uzrli</b> ishlatish:\n" +
+    "• O'quvchi javobiga reply: <code>/uzrli [sabab]</code>\n" +
+    "• Vazifa xabariga reply: <code>/uzrli @username [sabab]</code> yoki <code>/uzrli id_123 [sabab]</code>",
+  excuseOnlyStaff: "⛔ Bu buyruqni faqat shu guruh ustozi yoki admin ishlata oladi.",
+  excuseStudentNotFound:
+    "⚠️ O'quvchi topilmadi. Vazifa xabariga reply qilib <code>/uzrli @username [sabab]</code> yozing.",
+  excuseNoTask:
+    "⚠️ Vazifa aniqlanmadi. Javob yoki vazifa xabariga reply qilib /uzrli yozing.",
+  excuseConfirmAsk:
+    "❓ <b>{{name}}</b> allaqachon tekshirilgan ({{score}}). «{{task}}» javobini uzrli qilaymi?\n\nSabab: {{reason}}",
+  excuseConfirmScoreNone:
+    "❓ <b>{{name}}</b> allaqachon tekshirilgan. «{{task}}» javobini uzrli qilaymi?\n\nSabab: {{reason}}",
+  excuseDone:
+    "✅ <b>{{name}}</b> «{{task}}» vazifasidan uzrli qilindi.\nSabab: {{reason}}",
+  excuseAlready:
+    "ℹ️ <b>{{name}}</b> «{{task}}» vazifasidan allaqachon uzrli.",
+  excuseCancelled: "❌ Uzrli qilish bekor qilindi.",
+  excuseConfirmExpired: "⚠️ Tasdiq so'rovi topilmadi yoki eskirgan. /uzrli ni qayta yuboring.",
+  excuseAdminInGroup:
+    "✅ Siz endi bu guruhda admin-o'quvchi sifatida qayd etildingiz.",
+  excuseStudent:
+    "🕊 Ustoz sizni «{{task}}» vazifasidan uzrli (ozod) qildi. Bu vazifa uchun ball va jarima hisoblanmaydi.",
   dmRejected: "❌ <b>Javob qabul qilinmadi</b>\n📝 {{task}}\n\nIltimos, qaytadan urinib ko'ring.",
   dmAnswerKey: "🔑 <b>To'g'ri javob / namuna</b>\n{{key}}",
   dmFileTooLarge:

@@ -3,6 +3,10 @@
 import { db, type Db } from "../_shared/db.ts";
 import { isStaffTopic } from "../_shared/logic/routing.ts";
 import { mentionList, splitSubmitters } from "../_shared/logic/deadlineReport.ts";
+import {
+  effectiveState,
+  returnedShouldBecomeMissed,
+} from "../_shared/logic/workflow.ts";
 import { env, workerSecret } from "../_shared/env.ts";
 import { localDayKey, localMidnight, startOfWeek } from "../_shared/logic/period.ts";
 import { aiConfig } from "../_shared/env.ts";
@@ -70,7 +74,12 @@ async function notifyStudent(
 async function activeStudentsOf(database: Db, chatId: number | null): Promise<UserRow[]> {
   if (!chatId) return [];
   const members = await database.membersOfChat(chatId);
-  return members.filter((row) => row.role === "student" && row.status === "active");
+  const adminIds = typeof database.adminStudentIds === "function"
+    ? await database.adminStudentIds(chatId)
+    : new Set<number>();
+  return members.filter((row) =>
+    row.status === "active" && (row.role === "student" || adminIds.has(Number(row.id)))
+  );
 }
 
 /**
@@ -171,16 +180,22 @@ async function tick(settings: SettingsRow): Promise<Record<string, number>> {
   let reported = 0;
   for (const task of overdue) {
     if (task.kind === "personal" && task.assigned_user_id) {
-      if (!(await database.hasMissedSubmission(task.id, task.assigned_user_id))) {
-        const created = await database.createSubmission({
+      const excused = typeof database.isExcused === "function"
+        ? await database.isExcused(task.id, task.assigned_user_id)
+        : false;
+      if (!excused && !(await database.hasMissedSubmission(task.id, task.assigned_user_id))) {
+        await database.createSubmission({
           task_id: task.id,
           user_id: task.assigned_user_id,
           chat_id: task.chat_id,
           thread_id: task.thread_id,
           content_type: "text",
           text_content: "Muddat o'tdi — javob yuborilmadi",
+          status: "missed",
+          state: "bajarilmadi",
+          submitted_at: now.toISOString(),
+          is_late: true,
         });
-        await database.updateSubmission(created.id, { status: "missed" });
         missed += 1;
       }
     }
@@ -197,8 +212,37 @@ async function tick(settings: SettingsRow): Promise<Record<string, number>> {
     }
   }
 
+  // Qaytarilgan (qayta topshirishga ochiq) javob muddati o'tgach "bajarilmadi" bo'ladi.
+  let returnedMissed = 0;
+  const returned = typeof database.returnedSubmissions === "function"
+    ? await database.returnedSubmissions()
+    : [];
+  for (const sub of returned) {
+    const task = await database.taskById(sub.task_id);
+    if (!task || task.status === "deleted") continue;
+    const rows = typeof database.submissionsForTaskUser === "function"
+      ? await database.submissionsForTaskUser(task.id, sub.user_id)
+      : [];
+    const laterAccepted = rows.some((row) => {
+      if (row.id === sub.id) return false;
+      const state = effectiveState(row);
+      return state === "topshirildi" || state === "tekshirildi" || state === "kechikdi" ||
+        state === "uzrli";
+    });
+    if (
+      !returnedShouldBecomeMissed({
+        submission: sub,
+        taskDueAt: task.due_at,
+        now,
+        laterAcceptedExists: laterAccepted,
+      })
+    ) continue;
+    await database.updateSubmission(sub.id, { status: "missed", state: "bajarilmadi" });
+    returnedMissed += 1;
+  }
+
   await database.cleanup(new Date(now.getTime() - 7 * 86_400_000));
-  return { reminded, missed, reported };
+  return { reminded, missed, reported, returnedMissed };
 }
 
 // ------------------------------------------------------------------------ daily

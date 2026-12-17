@@ -9,6 +9,7 @@ import type {
   Role,
   SettingsRow,
   SubmissionRow,
+  SubmissionState,
   SubmissionStatus,
   TaskKind,
   TaskRow,
@@ -56,6 +57,8 @@ export type TaskPatch = Partial<
     | "attachment_file_id"
     | "attachment_type"
     | "due_at"
+    | "allow_late"
+    | "allow_resubmit"
     | "reminded_at"
     | "reported_at"
     | "status"
@@ -67,6 +70,9 @@ export type SubmissionPatch = Partial<
   Pick<
     SubmissionRow,
     | "status"
+    | "state"
+    | "submitted_at"
+    | "is_late"
     | "ai_score"
     | "ai_feedback"
     | "ai_confidence"
@@ -156,6 +162,16 @@ export interface CreateSubmissionInput {
   media_file_ids?: string[];
   media_message_ids?: number[];
   file_name?: string | null;
+  status?: SubmissionStatus;
+  state?: SubmissionState | null;
+  submitted_at?: string | null;
+  is_late?: boolean;
+  final_score?: number | null;
+  reviewed_by?: number | null;
+  reviewed_at?: string | null;
+  graded_at?: string | null;
+  transcript?: string | null;
+  ai_feedback?: string | null;
 }
 
 export interface PointEventInput {
@@ -322,6 +338,79 @@ export class Db {
     } catch (error) {
       console.error("chat_members o'qilmadi", error);
       return [];
+    }
+  }
+
+  // ------------------------------------------------- guruh / admin-o'quvchi
+  /** Guruhdagi admin_student a'zolari user_id to'plami. */
+  async adminStudentIds(chatId: number): Promise<Set<number>> {
+    try {
+      const { data: group } = await this.client.from("groups").select("id")
+        .eq("chat_id", chatId).maybeSingle<{ id: number }>();
+      if (!group) return new Set();
+      const { data, error } = await this.client.from("group_members").select("user_id")
+        .eq("group_id", group.id).eq("role", "admin_student");
+      if (error) throw new Error(error.message);
+      return new Set((data ?? []).map((row: { user_id: number }) => Number(row.user_id)));
+    } catch (error) {
+      console.error("admin_student ro'yxati o'qilmadi", error);
+      return new Set();
+    }
+  }
+
+  /** `chatId` guruhining ustozi `userId` mi (group_members.role = 'teacher'). */
+  async isGroupTeacher(chatId: number, userId: number): Promise<boolean> {
+    try {
+      const { data: group } = await this.client.from("groups").select("id")
+        .eq("chat_id", chatId).maybeSingle<{ id: number }>();
+      if (!group) return false;
+      const { data, error } = await this.client.from("group_members").select("user_id")
+        .eq("group_id", group.id).eq("user_id", userId).eq("role", "teacher")
+        .maybeSingle<{ user_id: number }>();
+      if (error) throw new Error(error.message);
+      return Boolean(data);
+    } catch (error) {
+      console.error("guruh ustozi tekshirilmadi", error);
+      return false;
+    }
+  }
+
+  /**
+   * Admin guruhda o'quvchi sifatida: group_members(admin_student) qo'shadi
+   * (mavjud a'zolikni o'zgartirmaydi) va users.group_name ni guruh nomiga sinxronlaydi.
+   */
+  async ensureAdminStudent(
+    chatId: number,
+    userId: number,
+    groupTitle: string | null,
+  ): Promise<void> {
+    try {
+      let group: { id: number; title: string } | null = null;
+      const current = await this.client.from("groups").select("id, title")
+        .eq("chat_id", chatId).maybeSingle<{ id: number; title: string }>();
+      if (current.error) throw new Error(current.error.message);
+      group = current.data;
+      if (!group) {
+        const title = (groupTitle ?? "").trim() || `Guruh ${chatId}`;
+        const created = await this.client.from("groups")
+          .insert({ chat_id: chatId, title, active: true })
+          .select("id, title").single<{ id: number; title: string }>();
+        if (created.error) throw new Error(created.error.message);
+        group = created.data;
+      }
+      const member = await this.client.from("group_members").upsert(
+        { group_id: group.id, user_id: userId, role: "admin_student" },
+        { onConflict: "group_id,user_id", ignoreDuplicates: true },
+      );
+      if (member.error) throw new Error(member.error.message);
+      const title = group.title ?? groupTitle;
+      if (title) {
+        const sync = await this.client.from("users")
+          .update({ group_name: title, updated_at: new Date().toISOString() }).eq("id", userId);
+        if (sync.error) throw new Error(sync.error.message);
+      }
+    } catch (error) {
+      console.error("admin_student a'zoligi yozilmadi", error);
     }
   }
 
@@ -826,6 +915,70 @@ export class Db {
     if (error) throw new Error(`submissions update: ${error.message}`);
   }
 
+  /** Vazifa + o'quvchi bo'yicha javoblar (yangi birinchi). */
+  async submissionsForTaskUser(taskId: number, userId: number): Promise<SubmissionRow[]> {
+    return unwrapMany(
+      await this.client.from("submissions").select("*").eq("task_id", taskId)
+        .eq("user_id", userId).order("created_at", { ascending: false }).limit(20),
+      "submissions for task user",
+    ) as SubmissionRow[];
+  }
+
+  /** O'quvchi shu vazifadan uzrli (ozod qilingan) mi. */
+  async isExcused(taskId: number, userId: number): Promise<boolean> {
+    const { count, error } = await this.client.from("submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("task_id", taskId).eq("user_id", userId).eq("state", "uzrli");
+    if (error) throw new Error(`excused check: ${error.message}`);
+    return (count ?? 0) > 0;
+  }
+
+  /** Vazifa + o'quvchi uchun ball yozuvi (qaysi submission ga bog'langanligi bilan). */
+  async pointEventForTaskUser(
+    userId: number,
+    taskId: number,
+  ): Promise<{ id: number; points: number; submission_id: number | null } | null> {
+    return unwrapOne(
+      await this.client.from("point_events").select("id, points, submission_id")
+        .eq("user_id", userId).eq("task_id", taskId)
+        .maybeSingle<{ id: number; points: number; submission_id: number | null }>(),
+      "point event for task user",
+    );
+  }
+
+  /** audit_log ga yozish (service_role). Xatolar ish oqimini to'xtatmaydi. */
+  async writeAudit(input: {
+    actor_user_id?: number | null;
+    actor_role?: string | null;
+    action: string;
+    entity?: string | null;
+    entity_id?: string | null;
+    detail?: Record<string, unknown>;
+  }): Promise<void> {
+    try {
+      const { error } = await this.client.from("audit_log").insert({
+        actor_user_id: input.actor_user_id ?? null,
+        actor_role: input.actor_role ?? null,
+        action: input.action.slice(0, 120),
+        entity: input.entity ?? null,
+        entity_id: input.entity_id ?? null,
+        detail: input.detail ?? {},
+      });
+      if (error) throw new Error(error.message);
+    } catch (error) {
+      console.error("audit_log yozilmadi", error);
+    }
+  }
+
+  /** Worker uchun: qaytarilgan (qayta topshirishga ochiq) javoblar. */
+  async returnedSubmissions(limit = 200): Promise<SubmissionRow[]> {
+    return unwrapMany(
+      await this.client.from("submissions").select("*").eq("state", "qaytarildi")
+        .order("created_at", { ascending: true }).limit(limit),
+      "returned submissions",
+    ) as SubmissionRow[];
+  }
+
   /** Shu vazifaga javob yuborgan o'quvchilar (muddat hisoboti uchun). */
   async submittedUserIds(taskId: number): Promise<Set<number>> {
     const rows = unwrapMany(
@@ -898,11 +1051,14 @@ export class Db {
   }
 
   async daySubmissions(from: Date, to: Date): Promise<{ user_id: number; task_id: number }[]> {
-    return unwrapMany(
-      await this.client.from("submissions").select("user_id, task_id").neq("status", "rejected")
+    const rows = unwrapMany(
+      await this.client.from("submissions").select("user_id, task_id, state")
+        .neq("status", "rejected")
         .gte("created_at", from.toISOString()).lt("created_at", to.toISOString()),
       "day submissions",
-    ) as { user_id: number; task_id: number }[];
+    ) as { user_id: number; task_id: number; state?: string | null }[];
+    // Uzrli yozuv "topshirilgan" hisoblanmaydi.
+    return rows.filter((row) => row.state !== "uzrli").map(({ user_id, task_id }) => ({ user_id, task_id }));
   }
 
   /** Guruh bo'yicha qisqa statistika: faol vazifalar, bugungi topshiriqlar, navbat. */
@@ -1059,11 +1215,19 @@ export class Db {
   async pointEventsForDay(
     day: string,
   ): Promise<{ user_id: number; kind: string; points: number }[]> {
-    return unwrapMany(
-      await this.client.from("point_events").select("user_id, kind, points")
-        .eq("day", day),
+    const rows = unwrapMany(
+      await this.client.from("point_events")
+        .select("user_id, kind, points, submissions(state)").eq("day", day),
       "point events for day",
-    ) as { user_id: number; kind: string; points: number }[];
+    ) as {
+      user_id: number;
+      kind: string;
+      points: number;
+      submissions?: { state?: string | null } | null;
+    }[];
+    // Uzrli javobga bog'langan ball kunlik hisobotga ham kirmaydi.
+    return rows.filter((row) => row.submissions?.state !== "uzrli")
+      .map(({ user_id, kind, points }) => ({ user_id, kind, points }));
   }
 
   async applyDailyPenalties(day?: string): Promise<number> {

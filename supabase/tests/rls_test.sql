@@ -619,6 +619,68 @@ select public._rls_eq(
   'Backfill: every row has the expected state'
 );
 
+-- i) 3a bridge trigger qo'rig'i: status-only o'zgarishlarda muhim state qoladi.
+insert into public.submissions (task_id, user_id, chat_id, content_type, text_content, status, state) values
+  (920001, 900004, -1009101, 'text', 'guard kechikdi pending', 'pending', 'kechikdi'),
+  (920001, 900004, -1009101, 'text', 'guard uzrli status', 'graded', 'uzrli'),
+  (920001, 900004, -1009101, 'text', 'guard kechikdi final', 'pending', 'kechikdi'),
+  (920001, 900004, -1009101, 'text', 'guard bajarilmadi', 'missed', 'bajarilmadi'),
+  (920001, 900004, -1009101, 'text', 'guard explicit state', 'pending', 'kechikdi');
+
+-- 1) kechikdi + status pending -> pending_ai: state kechikdi qoladi.
+update public.submissions set status = 'pending_ai'
+where text_content = 'guard kechikdi pending';
+select public._rls_eq_text(
+  (select state from public.submissions where text_content = 'guard kechikdi pending'),
+  'kechikdi',
+  'Trigger guard: kechikdi + pending->pending_ai => kechikdi qoladi'
+);
+
+-- 2) kechikdi + status pending -> manual: state kechikdi qoladi.
+update public.submissions set status = 'manual'
+where text_content = 'guard kechikdi pending';
+select public._rls_eq_text(
+  (select state from public.submissions where text_content = 'guard kechikdi pending'),
+  'kechikdi',
+  'Trigger guard: kechikdi + pending->manual => kechikdi qoladi'
+);
+
+-- 3) uzrli + status o'zgarishi (graded -> manual): uzrli qoladi.
+update public.submissions set status = 'manual'
+where text_content = 'guard uzrli status';
+select public._rls_eq_text(
+  (select state from public.submissions where text_content = 'guard uzrli status'),
+  'uzrli',
+  'Trigger guard: uzrli + status o''zgarishi => uzrli qoladi'
+);
+
+-- 4) kechikdi + status ai_graded: tekshirildi (yakuniy baho).
+update public.submissions set status = 'ai_graded'
+where text_content = 'guard kechikdi final';
+select public._rls_eq_text(
+  (select state from public.submissions where text_content = 'guard kechikdi final'),
+  'tekshirildi',
+  'Trigger guard: kechikdi + ai_graded => tekshirildi'
+);
+
+-- 5) bajarilmadi + status missed -> pending (topshirildi mapping): bajarilmadi qoladi.
+update public.submissions set status = 'pending'
+where text_content = 'guard bajarilmadi';
+select public._rls_eq_text(
+  (select state from public.submissions where text_content = 'guard bajarilmadi'),
+  'bajarilmadi',
+  'Trigger guard: bajarilmadi + status-only topshirildi => bajarilmadi qoladi'
+);
+
+-- 6) state va status birga yozilsa (bot oqimi): state qo'lda yozilganidek qabul qilinadi.
+update public.submissions set status = 'graded', state = 'tekshirildi'
+where text_content = 'guard explicit state';
+select public._rls_eq_text(
+  (select state from public.submissions where text_content = 'guard explicit state'),
+  'tekshirildi',
+  'Trigger guard: state+status birga yozilganda state saqlanadi'
+);
+
 -- ---------------------------------------------------------------------------
 -- CLEANUP: read the result into psql variables, then ROLLBACK everything.
 -- The transaction rollback removes all test rows, test users, helper

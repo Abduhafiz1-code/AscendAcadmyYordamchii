@@ -66,9 +66,12 @@ security definer
 set search_path = ''
 as $$
   with ev as (
+    -- Uzrli (excused) javobga tegishli ball yozuvlari reytingga hisoblanmaydi.
     select pe.user_id, pe.kind, pe.points
     from public.point_events pe
-    where p_since is null or pe.created_at >= p_since
+    left join public.submissions s on s.id = pe.submission_id
+    where (p_since is null or pe.created_at >= p_since)
+      and s.state is distinct from 'uzrli'
   ),
   people as (
     -- Oddiy o'quvchilar: avvalgidek (users.role = 'student', users.group_name).
@@ -271,6 +274,18 @@ begin
         and t.kind in ('personal', 'class', 'self_study')
         and s.status <> 'rejected'
     )
+    -- Uzrli o'quvchi jarimaga tortilmaydi (uzrli yozuv shu kunga tegishli bo'lsa).
+    and not exists (
+      select 1
+      from public.submissions su
+      join public.tasks tu on tu.id = su.task_id
+      where su.user_id = x.id
+        and su.state = 'uzrli'
+        and (
+          (su.created_at at time zone v_tz)::date = v_day
+          or (tu.due_at is not null and (tu.due_at at time zone v_tz)::date = v_day)
+        )
+    )
   on conflict (user_id, day) where kind = 'penalty' do nothing;
 
   get diagnostics v_count = row_count;
@@ -286,5 +301,55 @@ $$;
 
 revoke all on function public.apply_daily_penalties(date) from public, anon, authenticated;
 grant execute on function public.apply_daily_penalties(date) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 5) Bridge trigger qo'rig'i: status-only o'zgarishda muhim state yo'qolmasin.
+--    - kechikdi + status 'topshirildi'ga mos o'zgarish => kechikdi qoladi.
+--    - kechikdi + status ai_graded/graded => tekshirildi (yakuniy baho).
+--    - uzrli + har qanday status-only o'zgarish => uzrli qoladi.
+--    - bajarilmadi + status 'topshirildi'ga mos o'zgarish => bajarilmadi qoladi.
+--    Bot state va status ni birga yozsa, state o'zgargani uchun trigger tegmadi.
+-- ---------------------------------------------------------------------------
+create or replace function public.submissions_sync_state()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_state text;
+begin
+  -- 1) state bo'sh bo'lsa (INSERT yoki state NULL qilingan UPDATE): status'dan to'ldir.
+  if new.state is null then
+    new.state := public.state_from_legacy_status(new.status);
+    return new;
+  end if;
+
+  -- 2) UPDATE: status o'zgargan, state shu so'rovda o'zgarmagan => status'dan qayta hisobla.
+  if tg_op = 'UPDATE'
+     and new.status is distinct from old.status
+     and new.state is not distinct from old.state then
+    v_state := public.state_from_legacy_status(new.status);
+    if v_state is not null then
+      if old.state = 'uzrli' then
+        -- Uzrli qo'lda bekor qilinmaguncha saqlanadi.
+        null;
+      elsif old.state = 'kechikdi' and v_state = 'topshirildi' then
+        -- Kechikish saqlanadi (pending -> pending_ai/manual).
+        null;
+      elsif old.state = 'bajarilmadi' and v_state = 'topshirildi' then
+        -- Bajarilmadi holati status-only o'zgarishda orqaga qaytmaydi.
+        null;
+      else
+        new.state := v_state;
+      end if;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.submissions_sync_state() from public, anon, authenticated;
 
 notify pgrst, 'reload schema';

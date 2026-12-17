@@ -28,7 +28,9 @@ import { ensureUser } from "./onboarding.ts";
 import { renderMyTasks } from "./panel.ts";
 import type { SettingsRow, TaskKind, TaskRow, TopicRow, UserRow } from "../types.ts";
 import { applyTeacherGrade, dmStudent, handleSubmission } from "./submissions.ts";
+import { handleExcuseCommand } from "./excuse.ts";
 import { answerQuestion } from "./aiTutor.ts";
+import { effectiveState, isMissed, isScored, isWaiting } from "../logic/workflow.ts";
 
 const TOPIC_TYPE_LABEL: Record<string, string> = {
   task: "📝 Vazifa",
@@ -1152,8 +1154,13 @@ async function sendDeadlineReport(ctx: AppContext, raw: string): Promise<void> {
     return;
   }
 
+  const adminIds = typeof ctx.db.adminStudentIds === "function"
+    ? await ctx.db.adminStudentIds(ctx.chatId)
+    : new Set<number>();
   const members = (await ctx.db.membersOfChat(ctx.chatId))
-    .filter((row) => row.role === "student" && row.status === "active");
+    .filter((row) =>
+      row.status === "active" && (row.role === "student" || adminIds.has(Number(row.id)))
+    );
   const submitted = await ctx.db.submittedUserIds(task.id);
   const { done, missing } = splitSubmitters(members, submitted);
   const group = ctx.message?.chat.title ?? ctx.settings.group_title ?? "guruh";
@@ -1214,13 +1221,10 @@ async function showStudentProfile(ctx: AppContext, query: string): Promise<void>
   const rows = await ctx.db.leaderboard(null, null);
   const stat = rows.find((row) => Number(row.user_id) === student.id);
   const submissions = await ctx.db.userSubmissions(student.id, 30);
-  const done = submissions.filter((item) =>
-    item.status === "graded" || item.status === "ai_graded"
-  ).length;
-  const waiting = submissions.filter((item) =>
-    item.status === "pending" || item.status === "manual"
-  ).length;
-  const missed = submissions.filter((item) => item.status === "missed").length;
+  // Uzrli javoblar "bajarilgan" ham, "kutilmoqda" ham, "bajarilmadi" ham emas.
+  const done = submissions.filter((item) => isScored(item)).length;
+  const waiting = submissions.filter((item) => isWaiting(item)).length;
+  const missed = submissions.filter((item) => isMissed(item)).length;
   const active = await ctx.db.activeTasksForStudent(student);
   await reply(ctx, fill(T.profileTitle, {
     name: esc(student.full_name ?? "O'quvchi"),
@@ -1318,8 +1322,16 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
   // A'zolik va guruh nomi: ro'yxatlar faqat shu guruh o'quvchilarini ko'rsatadi.
   if (ctx.user) {
     await ctx.db.touchMember(ctx.chatId, ctx.user.id);
-    const chatTitle = ctx.message?.chat.title ?? null;
-    if (chatTitle && !ctx.user.group_name) {
+    const chatTitle = ctx.message?.chat.title ?? ctx.settings.group_title ?? null;
+    if (ctx.user.role === "admin" && ctx.user.status === "active") {
+      // Admin-o'quvchi: group_members(admin_student) + users.group_name sinxronligi.
+      if (typeof ctx.db.ensureAdminStudent === "function") {
+        await ctx.db.ensureAdminStudent(ctx.chatId, ctx.user.id, chatTitle);
+      }
+      if (chatTitle && ctx.user.group_name !== chatTitle) {
+        ctx.user = { ...ctx.user, group_name: chatTitle };
+      }
+    } else if (chatTitle && !ctx.user.group_name) {
       ctx.user = await ctx.db.updateUser(ctx.user.id, { group_name: chatTitle });
     }
   }
@@ -1426,6 +1438,10 @@ export async function handleGroup(ctx: AppContext): Promise<void> {
   }
   if (isCommand(text, "/bahola")) {
     await gradeByReply(ctx, commandArgs(text, "/bahola"));
+    return;
+  }
+  if (isCommand(text, "/uzrli")) {
+    await handleExcuseCommand(ctx, commandArgs(text, "/uzrli"));
     return;
   }
   if (isCommand(text, "/vazifalar") || isCommand(text, "/vazifalar_royxati")) {

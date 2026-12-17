@@ -87,6 +87,9 @@ export const REQUIRED_SCHEMA: Record<string, string[]> = {
     "attachment_file_id",
     "attachment_type",
     "due_at",
+    "allow_late",
+    "allow_resubmit",
+    "max_score",
     "reminded_at",
     "reported_at",
     "status",
@@ -105,6 +108,9 @@ export const REQUIRED_SCHEMA: Record<string, string[]> = {
     "file_id",
     "file_name",
     "status",
+    "state",
+    "submitted_at",
+    "is_late",
     "ai_score",
     "ai_feedback",
     "ai_confidence",
@@ -181,6 +187,8 @@ export const REQUIRED_SCHEMA: Record<string, string[]> = {
     "claimed_at",
     "created_at",
   ],
+  bot_settings: ["key", "value", "updated_by", "updated_at"],
+  ai_daily_usage: ["user_id", "day", "count", "updated_at"],
 };
 
 export interface MissingTable {

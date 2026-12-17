@@ -144,3 +144,30 @@ Eski ustunni o'chirish alohida migratsiya va alohida ruxsat talab qiladi.
 - `anon` rolidan barcha jadval, view, sequence va funksiya huquqlari olib tashlandi. Yangi jadvallar uchun ham default huquq olib tashlandi.
 - Ommaviy reyting faqat `public_rating(p_token)` funksiyasi orqali ishlaydi. U faqat `rating_snapshots` va e'lon sarlavhasini o'qiydi; qaytaradi: sarlavha, davr, guruh nomi, vaqt, o'rin, ism F., ball, vazifa soni. Token 20+ belgi (tasodifiy), ro'yxatlash yo'li yo'q.
 - `service_role` faqat `login`/`verify` oqimida ishlatiladi (kod, Auth foydalanuvchisi, profil). Qolgan so'rovlar foydalanuvchi JWT si va RLS ostida.
+
+## D12. Ball shkalasi 0.5–10 — 2026-12-16
+
+**Qaror:** Baholash shkalasi 0.5–10 oraliqda qoladi (`clampScore`, `gradeKeyboard`, `applyTeacherGrade`). `tasks.max_score` (migratsiya 000100) hozircha 100 standart qiymat bilan saqlanadi, lekin bot bahosi unga bog'lanmaydi; kelajakdagi normalizatsiya alohida qaror bilan kiritiladi.
+
+## D13. 3a bot yadrosi: state/status birga yoziladi — 2026-12-16
+
+**Qaror:** Bot `submissions.state` va eski `submissions.status` ni bitta INSERT/UPDATE da birga yozadi. Mapping D8 bo'yicha. Bridge trigger (`submissions_sync_state`) faqat status-only o'zgarishda ishlaydi va quyidagilarni himoya qiladi:
+- `kechikdi` + status `pending`/`pending_ai`/`manual` yo'nalishida `kechikdi` qoladi; `ai_graded`/`graded` bo'lsa `tekshirildi` (yakuniy baho) bo'ladi.
+- `uzrli` status-only o'zgarishda saqlanadi.
+- `bajarilmadi` status-only o'zgarishda `topshirildi`ga qaytmaydi.
+
+**Muddat siyosati:**
+- Muddat o'tgan + `allow_late=false`: AI chaqirilmaydi, ball yo'q, "muddat o'tdi, qabul qilinmadi" xabari; javob yozuvi saqlanadi (`state=bajarilmadi`, `status=missed`, `is_late=true`).
+- Muddat o'tgan + `allow_late=true`: `state=kechikdi`, `is_late=true`, odatdagi baholash.
+- `allow_resubmit=false`: qabul qilingan javobdan keyin qayta topshirish rad etiladi.
+- `qaytarildi` javob muddati o'tgach va yangiroq qabul qilingan javob bo'lmasa worker uni `bajarilmadi`ga o'tkazadi.
+
+**Uzrli (`/uzrli`):**
+- `point_events` qatorlari o'chirilmaydi. Reyting (`leaderboard`, `web_leaderboard`, kunlik hisobot) `submissions.state = 'uzrli'` ga bog'langan ball yozuvlarini chiqarib tashlaydi; `apply_daily_penalties` uzrli kuni jarima yozmaydi. Bu kompensatsiya qatoridan xavfsizroq: audit izi va asl ball saqlanadi, hech bir hisob ikkilanmaydi.
+- `tasks_done` va "vazifa qilmaganlar" ro'yxati uzrli yozuvni hisobga olmaydi (status `graded` ga o'tsa ham submitted userIds orqali hisobotda ko'rinmaydi, chunki `submittedUserIds` `missed`ni chiqaradi va uzrli `graded` bo'ladi).
+- Allaqachon `tekshirildi` (yoki `graded`/`ai_graded`) javobni uzrli qilishdan oldin inline "Ha/Yo'q" tasdiqi so'raladi (`bot_sessions.state='uzrli_confirm'`, callback `uz:ok|no:<submissionId>`).
+- Eski state/status, eski `final_score` va eski ball `audit_log.detail` ga yoziladi (`action='submission.excused'`).
+- Faqat shu guruh ustozi (`group_members.role='teacher'`) yoki admin ishlata oladi.
+- Javob bo'lmasa ham `status=graded`, `state=uzrli`, `final_score=null` yozuvi yaratiladi.
+- `state='uzrli'`, `status='graded'`, `final_score=null`: panel API, worker hisobotlari va bot ro'yxatlari `final_score ?? ai_score` ishlatishdan oldin `state='uzrli'`ni chiqarib tashlaydi; null da NaN chiqmaydi.
+- Admin-o'quvchi: `group_members.role='admin_student'` (+ `rating_included=true` reytingda), `users.group_name` guruh nomiga sinxronlanadi.

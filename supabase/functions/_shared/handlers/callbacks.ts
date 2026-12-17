@@ -6,6 +6,7 @@ import { gradeKeyboard, mainMenu, periodKeyboard, topicTypeKeyboard } from "../u
 import { approveStudent, chooseTeacher, confirmStudentName, rejectStudent } from "./onboarding.ts";
 import { panelSection, startSettingEdit } from "./panel.ts";
 import { applyTeacherGrade, sendToStudent } from "./submissions.ts";
+import { handleExcuseCallback } from "./excuse.ts";
 import { tourStep } from "./tour.ts";
 import { sendDailyTask } from "./private.ts";
 import { reviewJointStudy } from "./jointStudy.ts";
@@ -74,6 +75,7 @@ async function handleGradeAction(ctx: AppContext, parts: string[]): Promise<stri
   if (action === "retry") {
     await ctx.db.updateSubmission(submission.id, {
       status: "rejected",
+      state: "qaytarildi",
       reviewed_by: ctx.sender.id,
       reviewed_at: new Date().toISOString(),
     });
@@ -91,6 +93,7 @@ async function handleGradeAction(ctx: AppContext, parts: string[]): Promise<stri
   if (action === "reject") {
     await ctx.db.updateSubmission(submission.id, {
       status: "rejected",
+      state: "qaytarildi",
       reviewed_by: ctx.sender.id,
       reviewed_at: new Date().toISOString(),
     });
@@ -254,13 +257,22 @@ export async function handleCallback(ctx: AppContext): Promise<void> {
         : null;
       if (!submission) throw new Error(T.gradeNoSubmission);
       if (parts[2] === "fix") {
-        await ctx.db.updateSubmission(submission.id, { status: "needs_resubmit" });
+        await ctx.db.updateSubmission(submission.id, {
+          status: "needs_resubmit",
+          state: "qaytarildi",
+        });
         await editOrSend(ctx, T.dmReadFix);
         toast = "Qayta yuboring";
       } else {
         await editOrSend(ctx, T.dmReadOk);
         toast = "Rahmat!";
       }
+    } else if (head === "uz") {
+      const submissionId = Number(parts[2]);
+      if (!Number.isFinite(submissionId)) throw new Error(T.gradeNoSubmission);
+      const result = await handleExcuseCallback(ctx, submissionId, parts[1] === "ok");
+      await editOrSend(ctx, result.message);
+      toast = result.toast;
     } else if (head === "jg") {
       if (!ctx.isTeacher && !ctx.isAdmin) throw new Error(T.onlyStaff);
       const sessionId = Number(parts[1]);

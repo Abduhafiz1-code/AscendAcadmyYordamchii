@@ -119,6 +119,13 @@ export type SubmissionStatus =
   | "needs_resubmit"
   | "needs_teacher"
   | "pending_ai";
+export type SubmissionState =
+  | "topshirildi"
+  | "tekshirildi"
+  | "kechikdi"
+  | "bajarilmadi"
+  | "uzrli"
+  | "qaytarildi";
 export type Period = "week" | "month" | "all";
 export type TopicKind = "tasks" | "self_study" | "staff" | "questions";
 /** Guruh bo'limi turi: bot shunga qarab ish tutadi. */
@@ -218,6 +225,9 @@ export interface TaskRow {
   attachment_file_id: string | null;
   attachment_type: string | null;
   due_at: string | null;
+  allow_late?: boolean;
+  allow_resubmit?: boolean;
+  max_score?: number;
   status: "active" | "closed" | "deleted";
   reminded_at: string | null;
   /** Muddat tugagach topshirmaganlar hisoboti yuborilgan vaqt. */
@@ -240,6 +250,12 @@ export interface SubmissionRow {
   media_message_ids?: number[];
   file_name: string | null;
   status: SubmissionStatus;
+  /** Yangi holat: topshirildi | tekshirildi | kechikdi | bajarilmadi | uzrli | qaytarildi. */
+  state?: SubmissionState | null;
+  /** Javob yuborilgan vaqt (UTC). */
+  submitted_at?: string | null;
+  /** Muddatdan keyin yuborilganmi. */
+  is_late?: boolean;
   /** Ovoz/rasm AI tomonidan qanday o'qilgani (o'quvchiga ko'rsatiladi). */
   transcript: string | null;
   ai_score: number | null;
@@ -300,6 +316,8 @@ export interface LeaderboardRow {
   bot_tasks_done: number;
   penalties: number;
   place: number;
+  /** Admin-o'quvchi (reytingda "dasturchi") bo'lsa true. */
+  is_admin?: boolean;
 }
 
 export interface TopicRow {

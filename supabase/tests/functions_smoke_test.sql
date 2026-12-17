@@ -183,6 +183,122 @@ select public._smoke_eq(
 );
 
 -- ===========================================================================
+-- B2) ADMIN-O'QUVCHI, UZRLI VA JARIMA (yangi guruh: __smoke_group2__)
+-- ===========================================================================
+insert into public.users (tg_id, role, status, full_name, group_name, approved_at)
+values
+  (9900005, 'admin',   'active', 'Smoke AdminStudent', '__smoke_group2__', '2030-01-01 00:00+00'),
+  (9900006, 'teacher', 'active', 'Smoke Teacher',      '__smoke_group2__', '2030-01-01 00:00+00'),
+  (9900007, 'student', 'active', 'Smoke Normal',       '__smoke_group2__', '2030-01-01 00:00+00'),
+  (9900008, 'admin',   'active', 'Smoke AdminExcluded', '__smoke_group2__', '2030-01-01 00:00+00');
+
+insert into public.groups (id, chat_id, title, active)
+values (990001, -100990001, '__smoke_group2__', true);
+
+insert into public.group_members (group_id, user_id, role, rating_included)
+select 990001, u.id, 'admin_student', true
+from public.users u where u.tg_id = 9900005;
+insert into public.group_members (group_id, user_id, role, rating_included)
+select 990001, u.id, 'teacher', false
+from public.users u where u.tg_id = 9900006;
+insert into public.group_members (group_id, user_id, role, rating_included)
+select 990001, u.id, 'admin_student', false
+from public.users u where u.tg_id = 9900008;
+
+-- Admin-o'quvchi: task 4 ball (is_admin = true).
+insert into public.point_events (user_id, kind, points, task_id, day)
+select u.id, 'task', 4.0, t.id, '2030-01-14'
+from public.users u, public.tasks t
+where u.tg_id = 9900005 and t.prompt = '__smoke_task__';
+
+-- Ustoz va rating_included=false admin: reytingda chiqmasligi kerak.
+insert into public.point_events (user_id, kind, points, day)
+select u.id, 'task', 9.0, '2030-01-14' from public.users u where u.tg_id = 9900006;
+insert into public.point_events (user_id, kind, points, day)
+select u.id, 'task', 10.0, '2030-01-14' from public.users u where u.tg_id = 9900008;
+
+-- Oddiy o'quvchi: self_study 2 ball + uzrli javobga bog'langan 6 ball (hisoblanmaydi).
+insert into public.point_events (user_id, kind, points, day)
+select u.id, 'self_study', 2.0, '2030-01-14' from public.users u where u.tg_id = 9900007;
+
+insert into public.submissions (task_id, user_id, content_type, text_content, status, state, final_score, created_at)
+select t.id, u.id, 'text', '__smoke_uzrli__', 'graded', 'uzrli', null, '2030-01-16 10:00+00'
+from public.tasks t, public.users u
+where t.prompt = '__smoke_task__' and u.tg_id = 9900007;
+
+insert into public.point_events (user_id, kind, points, task_id, submission_id, day)
+select u.id, 'task', 6.0, t.id, s.id, '2030-01-14'
+from public.users u, public.tasks t, public.submissions s
+where u.tg_id = 9900007 and t.prompt = '__smoke_task__'
+  and s.text_content = '__smoke_uzrli__';
+
+-- Leaderboard: faqat admin-o'quvchi va oddiy o'quvchi (ustoz/chiqarilgan admin yo'q).
+select public._smoke_eq(
+  (select count(*)::text from public.leaderboard(null, '__smoke_group2__')),
+  '2',
+  'leaderboard2: faqat 2 qator (admin-o''quvchi + oddiy o''quvchi)'
+);
+select public._smoke_eq(
+  (select is_admin::text from public.leaderboard(null, '__smoke_group2__') where tg_id = 9900005),
+  'true',
+  'leaderboard2: admin_student is_admin = true'
+);
+select public._smoke_eq(
+  (select is_admin::text from public.leaderboard(null, '__smoke_group2__') where tg_id = 9900007),
+  'false',
+  'leaderboard2: oddiy o''quvchi is_admin = false'
+);
+select public._smoke_eq(
+  (select count(*)::text from public.leaderboard(null, '__smoke_group2__') where tg_id in (9900006, 9900008)),
+  '0',
+  'leaderboard2: ustoz va rating_included=false admin chiqmaydi'
+);
+select public._smoke_eq(
+  (select points::text from public.leaderboard(null, '__smoke_group2__') where tg_id = 9900007),
+  '2.0',
+  'leaderboard2: uzrli javobga bog''langan 6 ball hisoblanmaydi'
+);
+select public._smoke_eq(
+  (select tasks_done::text from public.leaderboard(null, '__smoke_group2__') where tg_id = 9900007),
+  '0',
+  'leaderboard2: uzrli javob tasks_done ni oshirmaydi'
+);
+select public._smoke_eq(
+  (select points::text from public.leaderboard(null, '__smoke_group2__') where tg_id = 9900005),
+  '4.0',
+  'leaderboard2: admin-o''quvchi balli 4.0'
+);
+select public._smoke_eq(
+  (select tasks_done::text from public.leaderboard(null, '__smoke_group2__') where tg_id = 9900005),
+  '1',
+  'leaderboard2: admin-o''quvchi tasks_done = 1'
+);
+
+-- web_leaderboard: yangi is_admin ustuni mavjud (JWT yo''q => 0 qator, xato yo''q).
+select public._smoke_eq(
+  (select count(*)::text from public.web_leaderboard(null, '__smoke_group2__') where is_admin is not null),
+  '0',
+  'web_leaderboard: is_admin ustuni mavjud'
+);
+
+-- Uzrli o'quvchi jarimaga tushmaydi; admin-o'quvchi jarimaga tortiladi.
+select public.apply_daily_penalties('2030-01-16');
+select public._smoke_eq(
+  (select count(*)::text from public.point_events pe
+   join public.users u on u.id = pe.user_id
+   where u.tg_id = 9900007 and pe.kind = 'penalty' and pe.day = '2030-01-16'),
+  '0',
+  'jarima2: uzrli o''quvchi jarimaga tushmaydi'
+);
+select public._smoke_eq(
+  (select count(*)::text from public.point_events pe
+   join public.users u on u.id = pe.user_id
+   where u.tg_id = 9900005 and pe.kind = 'penalty' and pe.day = '2030-01-16'),
+  '1',
+  'jarima2: admin-o''quvchi jarimaga tortiladi'
+);
+
+-- ===========================================================================
 -- C) HUQUQ: anon bu funksiyalarni chaqira olmaydi.
 -- ===========================================================================
 do $$

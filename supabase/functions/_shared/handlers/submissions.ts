@@ -8,6 +8,13 @@ import {
 import { aiConfig, fallbackAiEnabled } from "../env.ts";
 import { type AppContext, notifyStaff } from "../context.ts";
 import { decideGrade } from "../logic/decide.ts";
+import {
+  canResubmit,
+  decideSubmissionStart,
+  effectiveState,
+  isExcused,
+  pendingStateFor,
+} from "../logic/workflow.ts";
 import { docxToText } from "../logic/docx.ts";
 import { esc, fmtPoints, truncate } from "../logic/format.ts";
 import {
@@ -307,7 +314,21 @@ async function awardBest(
   ctx: AppContext,
   input: Parameters<AppContext["db"]["upsertPointEvent"]>[0] & { task_id: number },
 ): Promise<number> {
-  const existing = (await ctx.db.pointsByTask(input.user_id, [input.task_id])).get(input.task_id);
+  let existing: number | undefined;
+  const row = typeof ctx.db.pointEventForTaskUser === "function"
+    ? await ctx.db.pointEventForTaskUser(input.user_id, input.task_id)
+    : null;
+  if (row) {
+    existing = row.points;
+    // Uzrli javobga bog'langan eski ball hisobga olinmaydi: yangi javob balli yoziladi.
+    if (row.submission_id) {
+      const previous = await ctx.db.submissionById(row.submission_id);
+      if (previous && isExcused(previous)) existing = undefined;
+    }
+  }
+  if (existing === undefined) {
+    existing = (await ctx.db.pointsByTask(input.user_id, [input.task_id])).get(input.task_id);
+  }
   if (existing !== undefined && existing >= input.points) return existing;
   await ctx.db.upsertPointEvent(input);
   return input.points;
@@ -430,6 +451,7 @@ async function markManual(
 ): Promise<void> {
   await ctx.db.updateSubmission(submission.id, {
     status: "manual",
+    state: pendingStateFor(submission.state),
     ...(ai
       ? {
         ai_score: ai.score,
@@ -462,6 +484,7 @@ async function askResubmit(
   const used = Math.max(0, (await ctx.db.attemptsFor(task.id, student.id)) - 1);
   await ctx.db.updateSubmission(submission.id, {
     status: "needs_resubmit",
+    state: "qaytarildi",
     ai_feedback: detail.slice(0, 500),
   });
   if (used >= max) {
@@ -494,6 +517,7 @@ async function enqueueAi(
   const delay = AI_RETRY_MINUTES[Math.min(attempts - 1, AI_RETRY_MINUTES.length - 1)];
   await ctx.db.updateSubmission(submission.id, {
     status: "pending_ai",
+    state: pendingStateFor(submission.state),
     attempts,
     ai_retry_at: new Date(Date.now() + delay * 60_000).toISOString(),
     ai_feedback: reason.slice(0, 500),
@@ -633,6 +657,7 @@ export async function gradeAndDeliver(
   if (!result.relevant && task.kind !== "optional") {
     await ctx.db.updateSubmission(submission.id, {
       status: "rejected",
+      state: "qaytarildi",
       ai_score: result.score,
       ai_feedback: result.feedback,
       ai_confidence: result.confidence,
@@ -688,6 +713,7 @@ export async function gradeAndDeliver(
 
   await ctx.db.updateSubmission(submission.id, {
     status: decision.status,
+    state: "tekshirildi",
     ai_score: result.score,
     ai_feedback: result.feedback,
     ai_confidence: result.confidence,
@@ -787,19 +813,19 @@ export async function handleSubmission(
     return;
   }
 
-  // Muddat o'tgan bo'lsa ham javob yo'qolmaydi: ustoz qo'lda baholaydi, ball avtomatik
-  // qo'shilmaydi. Ustoz /muddat bilan muddatni uzaytirsa — odatdagi baholash ishlaydi.
-  const overdue = Boolean(task.due_at && new Date(task.due_at).getTime() < Date.now());
-  if (overdue && !options.forceManual) {
-    options = {
-      ...options,
-      forceManual: true,
-      forceManualReason: options.forceManualReason ?? "Muddatdan keyin yuborilgan",
-    };
-  }
+  // Yangi javob holati: topshirildi / kechikdi (allow_late) / bajarilmadi (muddat o'tdi).
+  const start = decideSubmissionStart(task, new Date());
+  const previous = typeof ctx.db.submissionsForTaskUser === "function"
+    ? await ctx.db.submissionsForTaskUser(task.id, student.id)
+    : [];
 
   const attempts = await ctx.db.attemptsFor(task.id, student.id);
   const alreadyScored = (await ctx.db.scoredTaskIds(student.id, [task.id])).has(task.id);
+  if (!alreadyScored && !canResubmit(task, previous.map((row) => effectiveState(row)))) {
+    await react(REACTION.think);
+    await dmStudent(ctx, student, fill(T.resubmitNotAllowed, { task: taskLabel(task) }), { nudgeIn });
+    return;
+  }
   if (!alreadyScored && attempts >= MAX_ATTEMPTS) {
     await react(REACTION.think);
     await dmStudent(ctx, student, T.dmAttemptsExhausted, { nudgeIn });
@@ -820,6 +846,10 @@ export async function handleSubmission(
       media_file_ids: content.mediaFileIds ?? (content.fileId ? [content.fileId] : []),
       media_message_ids: message.media_group_message_ids ?? [message.message_id],
       file_name: content.fileName,
+      status: start.status,
+      state: start.state,
+      submitted_at: start.submittedAt,
+      is_late: start.isLate,
     });
   } catch (error) {
     // Telegram bir xil xabarni qayta yuborgan bo'lsa (unique chat_id+message_id) — ikki marta sanamaymiz.
@@ -835,6 +865,13 @@ export async function handleSubmission(
       `type=${content.contentType}`,
   );
 
+  // Muddat o'tdi va allow_late=false: AI chaqirilmaydi, ball yo'q, yozuv bajarilmadi bo'lib qoladi.
+  if (start.lateRejected) {
+    await dmStudent(ctx, student, fill(T.taskLateRejected, { task: taskLabel(task) }), { nudgeIn });
+    await react(REACTION.think);
+    return;
+  }
+
   if (options.forceManual) {
     await markManual(
       ctx,
@@ -843,7 +880,7 @@ export async function handleSubmission(
       student,
       options.forceManualReason ?? "Qo'lda tekshirish so'ralgan",
       null,
-      overdue ? T.taskLateAccepted : undefined,
+      start.state === "kechikdi" ? T.taskLateAccepted : undefined,
     );
     return;
   }
@@ -888,21 +925,25 @@ export async function reportMissed(
   student: UserRow | null,
 ): Promise<void> {
   if (!student) return;
+  if (typeof ctx.db.isExcused === "function" && await ctx.db.isExcused(task.id, student.id)) return;
   const name = esc(student.full_name ?? "O'quvchi");
   const text = fill(T.overdueStaff, {
     name,
     title: esc(truncate(task.title ?? task.prompt, 70)),
   });
   await notifyStaff(ctx, text);
-  const submission = await ctx.db.createSubmission({
+  await ctx.db.createSubmission({
     task_id: task.id,
     user_id: student.id,
     chat_id: task.chat_id,
     thread_id: task.thread_id,
     content_type: "text",
     text_content: "Muddat o'tdi — javob yuborilmadi",
+    status: "missed",
+    state: "bajarilmadi",
+    submitted_at: new Date().toISOString(),
+    is_late: true,
   });
-  await ctx.db.updateSubmission(submission.id, { status: "missed" });
   await ctx.db.updateTask(task.id, { status: "closed" });
 }
 
@@ -934,6 +975,7 @@ export async function applyTeacherGrade(
 
   await ctx.db.updateSubmission(submission.id, {
     status: "graded",
+    state: "tekshirildi",
     final_score: normalized,
     ...(feedback ? { ai_feedback: feedback } : {}),
     reviewed_by: reviewerTgId,
