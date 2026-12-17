@@ -1,0 +1,146 @@
+# Qarorlar (DECISIONS)
+
+Bu fayl tasdiqlangan qarorlarni saqlaydi. Har bir qaror sanasi va sababi bilan yoziladi.
+
+## D1. Bot kodi joyida qoladi — 2026-12-15
+
+**Qaror:** Bot kodi `supabase/functions/` da qoladi (`telegram`, `worker`, `_shared`). `bot/` papkasi yaratilmaydi.
+
+**Sabab:** Supabase Edge Functions deploy'i `supabase/functions/` papkasidan o'qiydi. Ko'chirish deploy'ni buzadi va foyda bermaydi.
+
+**Oqibat:**
+- TZ dagi `bot/` = `supabase/functions/`.
+- Ajratish talabi saqlanadi: `web/` mustaqil, bot kodini import qilmaydi.
+- Papka tuzilmasi `docs/ARCHITECTURE.md` da yozilgan.
+
+## D2. Kirish: Telegram kod + haqiqiy Supabase Auth sessiyasi — 2026-12-15
+
+**Qaror:** Kirish usuli Telegram bir martalik kod bo'lib qoladi. Kod tasdiqlangandan keyin panelga **haqiqiy Supabase Auth sessiyasi** beriladi. Faqat HMAC token bilan RLS'siz ishlash qabul qilinmaydi.
+
+### Hozirgi HMAC sessiyasi qanday ishlaydi
+
+1. Panel `POST /login` ga Telegram ID yuboradi.
+2. `functions/web` `users` jadvalida shu ID ni tekshiradi: rol `admin` yoki `teacher`, holat `active`.
+3. 6 xonali kod yasaladi. Kodning SHA-256 hashi `web_login_codes` ga yoziladi (10 daqiqa muddat, 5 urinish). Kod bot orqali shaxsiy chatga yuboriladi.
+4. Panel `POST /verify` ga ID va kodni yuboradi. Kod to'g'ri bo'lsa, funksiya JSON yasaydi: `{ tg_id, user_id, role, exp }`. Shu JSON `WEB_SESSION_SECRET` bilan HMAC-SHA256 qilinadi va token `payload.imzo` ko'rinishida panelga qaytadi.
+5. Panel tokenni `localStorage` ga saqlaydi va har so'rovda `Authorization: Bearer <token>` yuboradi.
+6. `functions/web` imzoni tekshiradi, `users` dan rolni qayta o'qiydi va `service_role` bilan bazaga so'rov yuboradi.
+
+**Muammo:** Bu token Supabase JWT emas. Baza uni bilmaydi, `auth.uid()` bo'sh qoladi. Shu sababli API `service_role` kaliti bilan ishlaydi va RLS chetlab o'tiladi. Ruxsat faqat funksiya kodida tekshiriladi.
+
+### Yangi usul
+
+1. Kod yuborish va tekshirish avvalgidek qoladi (`web_login_codes`, 6 xona, 10 daqiqa, 5 urinish, bir martalik).
+2. Har bir xodim (admin/ustoz) uchun Supabase Auth foydalanuvchisi bo'ladi: `profiles.auth_user_id` ↔ `auth.users.id`. Auth foydalanuvchisining `app_metadata` da `telegram_id` va `role` turadi.
+3. Kod to'g'ri bo'lsa, `functions/web` (service_role bilan):
+   - kerak bo'lsa Auth foydalanuvchisini yaratadi (`auth.admin.createUser`, sintetik email `<tg_id>@staff.ascend.local`, tasdiqlangan);
+   - tasodifiy kuchli parol o'rnatadi (`auth.admin.updateUserById`);
+   - o'sha parol bilan `signInWithPassword` qiladi (anon key bilan) va `access_token` + `refresh_token` ni panelga qaytaradi.
+4. Panel `@supabase/supabase-js` orqali sessiyani o'rnatadi (`setSession`) va tokenni avtomatik yangilab turadi.
+5. Panel API so'rovlarida foydalanuvchi JWT si ketadi. `functions/web` `service_role` o'rniga **foydalanuvchi JWT si bilan** Supabase mijozi yaratadi. Shunda `auth.uid()` ishlaydi va RLS rol bo'yicha ruxsat beradi yoki taqiqlaydi.
+6. Rol va guruh har so'rovda `profiles` dan tekshiriladi. Rol faqat bazada (admin yoki taklif kodi orqali) o'zgaradi.
+7. O'quvchi web'ga kirmaydi: `student` rolidagi foydalanuvchiga kod yuborilmaydi va sessiya berilmaydi.
+8. Admin Telegram ID lari `admin_telegram_ids` jadvalidan (va `.env` dagi `ADMIN_TELEGRAM_IDS` dan boshlang'ich ro'yxat sifatida) aniqlanadi. Admin rolini hech kim o'zi tanlay olmaydi.
+
+**Kerakli env nomlari:** `SUPABASE_URL`, `SUPABASE_ANON_KEY` (Supabase Edge Function da mavjud), `SUPABASE_SERVICE_ROLE_KEY`, `WEB_SESSION_SECRET` (eski token uchun zaxira emas — yangi oqimda ishlatilmaydi), `WEB_PUBLIC_URL`.
+
+**Eski HMAC token:** yangi oqim ishga tushgach, eski tokenlar qabul qilinmaydi. Foydalanuvchi qaytadan kod oladi.
+
+## D3. Demo rejim butunlay olib tashlanadi — 2026-12-15
+
+**Qaror:** `web/` dagi demo ma'lumot, demo kirish tugmalari, `VITE_ASCEND_API_BASE` bo'sh bo'lganda ishlaydigan soxta rejim olib tashlanadi. Auth'ni chetlab o'tish yo'li qolmaydi.
+
+**Sinash:** Alohida seed skript faqat local/dev uchun soxta ustoz, guruh, o'quvchi va vazifa yaratadi. Skript production muhitda ishlamaydi: `SUPABASE_URL` local manzil emasligini yoki alohida `SEED_ALLOW=1` belgisini talab qiladi va production'da to'xtaydi.
+
+**Bajarilish bosqichi:** Demo kodni olib tashlash yangi Supabase Auth oqimi bilan birga (2-bosqich) bajariladi. Undan oldin panelni sinash uchun API kerak bo'ladi.
+
+## D4. Migratsiyalar faqat qo'shuvchi (additive) — 2026-12-15
+
+**Qaror:**
+- Eski ma'lumot yo'qolmaydi. Eski jadvallar va ustunlar saqlanadi.
+- Yangi ustunlar qo'shiladi. Eski ustun hozircha o'chirilmaydi.
+- Eski `submissions.status` qiymatlarini yangi holatlarga moslashtirish jadvali (old → new) avval tasdiqlanadi.
+- Migratsiyadan oldin zaxira nusxa (backup) olinadi.
+- Migratsiyadan keyin jadvallar bo'yicha yozuvlar soni mos kelishi tekshiriladi.
+- Eski ustunni o'chirish alohida migratsiya bo'ladi va faqat aniq ruxsat bilan bajariladi.
+- Hech qanday migratsiya foydalanuvchi aytmasdan production bazaga ishga tushirilmaydi.
+- Har bir migratsiya yangi fayl (`supabase/migrations/<vaqt>_<nom>.sql`). Eski migratsiya fayllari tahrirlanmaydi.
+
+## D5. Maxfiylik — 2026-12-15
+
+**Qaror:** Kalitlar, bot tokeni va `.env` ichi chatga yozilmaydi. `.env` `.gitignore` da. `.env.example` faqat kalit nomlarini saqlaydi.
+
+**Tekshiruv:** `git log -- .env` bo'sh — `.env` git tarixida yo'q. Kalitlarni almashtirish shart emas.
+
+## D6. Mavjud bot saqlanadi — 2026-12-15
+
+**Qaror:** Botning tili (Deno/TypeScript) va deploy usuli (Supabase Edge Functions) o'zgarmaydi. Ishlayotgan funksiyalar ishlashda qoladi. Yangi talablar mavjud oqimga qo'shiladi.
+
+## D7. Supabase Auth: parolsiz, magiclink + verifyOtp — 2026-12-15
+
+**Qaror:** Kod tekshirilgach, server tomonda **parolsiz** Supabase Auth sessiyasi beriladi. Parol saqlanmaydi va ishlatilmaydi (`signInWithPassword` ishlatilmaydi).
+
+**Usul:**
+1. `POST /verify` kodni tekshiradi.
+2. `service_role` faqat Auth foydalanuvchisini topish/yaratish/o'chirish va profilsatish uchun ishlatiladi.
+3. `auth.admin.generateLink({ type: "magiclink", email })` chaqiriladi. Xat yuborilmaydi. Faqat `properties.hashed_token` olinadi.
+4. `auth.verifyOtp({ type: "magiclink", token_hash })` anon kaliti bilan chaqiriladi va haqiqiy sessiya (`access_token`, `refresh_token`) olinadi.
+5. Panel `@supabase/supabase-js` orqali sessiyani o'rnatadi.
+6. Barcha keyingi API so'rovlari foydalanuvchi JWT si bilan ketadi. API mijozi `SUPABASE_ANON_KEY` + foydalanuvchi JWT si bilan yasaladi. RLS ishlaydi.
+7. `service_role` faqat `/login`, `/verify`, ommaviy reyting sahifasi va kod saqlash uchun ishlatiladi. Boshqa so'rovlarda ishlatilmaydi.
+
+**Soxta email:** `tg_<telegram_id>@staff.ascend.local`. Faqat ichki belgi. Bu manzilga hech qachon xat yuborilmaydi.
+
+**Ro'yxatdan o'tish o'chirilgan:** Supabase Dashboard → Authentication → Providers → Email → "Allow new users to sign up" o'chirilgan bo'lishi shart. Foydalanuvchini faqat `functions/web` yaratadi. Bu qo'lda sozlama `README.md` da yozilgan.
+
+**Rol sinxronizatsiyasi:** Admin ID lari `ADMIN_TELEGRAM_IDS` (env) va `admin_telegram_ids` (baza) birlashmasidan olinadi. Har kirishda rol qayta hisoblanadi:
+- Admin ro'yxatida bor → `admin`.
+- Admin ro'yxatida yo'q, lekin bazada `admin` bo'lgan → `teacher` ga tushiriladi, eski Auth foydalanuvchisi o'chiriladi (barcha sessiyalari tugaydi).
+- Yangi sessiya yangi rol bilan beriladi.
+
+**O'quvchi:** `student` ga kod yuborilmaydi, sessiya berilmaydi. RLS da o'quvchiga panel jadvallari ko'rinmaydi.
+
+## D8. `rejected` → `qaytarildi` — 2026-12-15
+
+**Qaror:** Eski `submissions.status = 'rejected'` yozuvlari (reviewed_by bo'sh yoki to'la — farqi yo'q) yangi `state = 'qaytarildi'` ga o'tadi. Sabab: o'quvchi hali qayta topshirishi mumkin.
+
+**Qo'shimcha:** `needs_resubmit` ham `qaytarildi` ga o'tadi (kodda "qayta topshirish so'ralgan" ma'nosi).
+
+**Reyting:** `qaytarildi` ball hisobiga kirmaydi. Muddat o'tsa va to'g'ri qayta topshirilmagan bo'lsa, rejalashtiruvchi uni `bajarilmadi` ga o'tkazadi.
+
+**Boshqa holatlar:** `pending`, `pending_ai`, `manual`, `needs_teacher` → `topshirildi`; `ai_graded`, `graded` → `tekshirildi`; `missed` → `bajarilmadi`.
+
+## D9. Migratsiyalar qo'lda ishga tushiriladi — 2026-12-15
+
+**Qaror:** 2-bosqich migratsiya fayllari yoziladi, lekin ishga tushirilmaydi. Foydalanuvchi ularni o'zi ishga tushiradi.
+
+**Tartib:**
+1. `scripts/precheck_status.sql` (faqat o'qish) — eski holatlar soni.
+2. Zaxira nusxa: `docs/BACKUP.md`.
+3. Migratsiyalarni qo'llash (`npx supabase db push` yoki SQL Editor).
+4. `scripts/migration_check.sh` — yozuvlar sonini solishtirish.
+
+Eski ustunni o'chirish alohida migratsiya va alohida ruxsat talab qiladi.
+
+## D10. Migratsiyalar 3-bosqichdan keyin qo'llanadi — 2026-12-15
+
+**Qaror:** 2-bosqich migratsiyalari production'ga **3-bosqich (bot yadrosi) tugagach** qo'llanadi.
+
+**Sabab:** bot yangi `state` holatlarini yozishi kerak. Migratsiyalar bot bilan bir vaqtda chiqadi.
+
+**Tartib:**
+1. 3-bosqich tugaydi: bot `state` yozadi, eski `status` ham yoziladi (o'tish davri).
+2. Test loyihasida migratsiyalar va RLS testlari o'tadi (`docs/TESTING.md`).
+3. Production'da: precheck → backup → migratsiya → `migration_check.sh compare`.
+4. Eski `status` ustuni va ko'prik trigger'i alohida ruxsat bilan o'chiriladi.
+
+**`state` ko'prigi:** `submissions` ga trigger qo'yilgan (`submissions_state_bridge`). Yangi qator yoki `status` o'zgarishida `state` bo'sh bo'lsa, D8 jadvali bo'yicha to'ldiradi. Bot `state` yozishga o'tgach ham trigger qoladi (xavfsizlik to'ri). U eski `status` ustuni bilan birga o'chiriladi.
+
+## D11. RLS qattiqlashtirish — 2026-12-15
+
+**Qaror:**
+- Barcha `SECURITY DEFINER` funksiyalar `set search_path = ''` va to'liq nomlar bilan qayta yozildi.
+- `ai_status` view — definer view, lekin faqat 2 ustun (`status`, `last_checked_at`) qaytaradi va faqat admin/ustozga ko'rinadi. Boshqa view yo'q (`web_leaderboard` — funksiya, ichida rol tekshiriladi).
+- `anon` rolidan barcha jadval, view, sequence va funksiya huquqlari olib tashlandi. Yangi jadvallar uchun ham default huquq olib tashlandi.
+- Ommaviy reyting faqat `public_rating(p_token)` funksiyasi orqali ishlaydi. U faqat `rating_snapshots` va e'lon sarlavhasini o'qiydi; qaytaradi: sarlavha, davr, guruh nomi, vaqt, o'rin, ism F., ball, vazifa soni. Token 20+ belgi (tasodifiy), ro'yxatlash yo'li yo'q.
+- `service_role` faqat `login`/`verify` oqimida ishlatiladi (kod, Auth foydalanuvchisi, profil). Qolgan so'rovlar foydalanuvchi JWT si va RLS ostida.

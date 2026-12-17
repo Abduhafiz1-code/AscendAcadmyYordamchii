@@ -5,3 +5,6 @@ verify_jwt = false
 
 [functions.worker]
 verify_jwt = false
+
+[functions.web]
+verify_jwt = false

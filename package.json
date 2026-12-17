@@ -4,7 +4,7 @@
   "private": true,
   "description": "Ascend Academy Telegram bot on Supabase Edge Functions",
   "scripts": {
-    "check": "deno check supabase/functions/telegram/index.ts supabase/functions/worker/index.ts",
+    "check": "deno check supabase/functions/telegram/index.ts supabase/functions/worker/index.ts supabase/functions/web/index.ts",
     "test": "deno test --allow-env --allow-read --allow-net supabase/tests",
     "camelrun": "deno run --allow-env --allow-net scripts/camelrun_check.ts",
     "fmt": "deno fmt supabase",
@@ -12,12 +12,14 @@
     "slides": "python3 scripts/gen_onboarding.py"
   },
   "devDependencies": {
-    "deno": "^2.9.6"
+    "deno": "^2.9.6",
+    "supabase": "^3.6.0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.17.0",
     "@resvg/resvg-wasm": "^2.6.2",
     "@supabase/supabase-js": "^2.119.0",
+    "docker": "^1.0.0",
     "satori": "^0.63.2"
   }
 }

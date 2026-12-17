@@ -18,6 +18,7 @@ npx supabase db push --remote
 echo "2/5 → Edge Functions"
 npx supabase functions deploy telegram --no-verify-jwt
 npx supabase functions deploy worker --no-verify-jwt
+npx supabase functions deploy web --no-verify-jwt
 
 echo "3/5 → webhook va buyruqlar menyusi"
 bash scripts/setup_bot.sh

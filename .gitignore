@@ -11,6 +11,14 @@ supabase/.branches/
 # dependencies
 node_modules/
 
+# web panel (Vite)
+web/dist/
+web/.vite/
+
+# migratsiya tekshiruvi bazasi (maxfiy)
+.migration_baseline.txt
+backups/
+
 # local workspace metadata
 /.cloud-attachments/
 /.freebuff/
