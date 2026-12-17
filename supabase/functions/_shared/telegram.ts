@@ -38,6 +38,7 @@ export class TelegramError extends Error {
     public method: string,
     public description: string,
     public code?: number,
+    public retryAfter?: number,
   ) {
     super(`${method}: ${description}`);
   }
@@ -70,6 +71,7 @@ export interface SendOptions {
   replyTo?: number | null;
   markup?: TgReplyMarkup;
   disablePreview?: boolean;
+  disableNotification?: boolean;
 }
 
 let meCache: { id: number; username?: string } | null = null;
@@ -99,7 +101,12 @@ export class TelegramApi {
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
         continue;
       }
-      throw new TelegramError(method, data.description ?? `HTTP ${res.status}`, data.error_code);
+      throw new TelegramError(
+        method,
+        data.description ?? `HTTP ${res.status}`,
+        data.error_code,
+        data.parameters?.retry_after,
+      );
     }
     throw new Error(`${method}: urinishlar tugadi`);
   }
@@ -136,6 +143,7 @@ export class TelegramApi {
       text,
       parse_mode: parseMode,
       disable_web_page_preview: options.disablePreview ?? true,
+      disable_notification: options.disableNotification ? true : undefined,
       message_thread_id: options.threadId ?? undefined,
       reply_parameters: options.replyTo
         ? { message_id: options.replyTo, allow_sending_without_reply: true }
@@ -201,8 +209,23 @@ export class TelegramApi {
     });
   }
 
+  /** O'quvchini guruhda vaqtincha cheklaydi (faqat ustoz tasdig'idan keyin). */
+  async restrictChatMember(
+    chatId: number,
+    userId: number,
+    untilDateSec: number,
+    permissions: Record<string, boolean> = { can_send_messages: false },
+  ): Promise<void> {
+    await this.call("restrictChatMember", {
+      chat_id: chatId,
+      user_id: userId,
+      permissions,
+      until_date: untilDateSec,
+    });
+  }
+
   /**
-   * Xabarga reaksiya qo'yadi (avvalgisi almashadi). `null` — reaksiyani olib tashlaydi.
+   * Xabarga reaksiya qo'yadi (avvalgisi almashinadi). `null` — reaksiyani olib tashlaydi.
    * Telegram faqat ruxsat etilgan emojilarni qabul qiladi (qarang: REACTION).
    */
   async react(chatId: number, messageId: number, emoji: string | null = REACTION.ok): Promise<void> {

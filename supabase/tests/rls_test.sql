@@ -720,6 +720,179 @@ select public._rls_eq((select count(*) from public.bot_settings), 0, 'Teacher A:
 reset role;
 
 -- ---------------------------------------------------------------------------
+-- k) 3c: reyting e'loni faqat o'z guruhi uchun (scheduled), moderation excerpt
+--    faqat shu guruh ustozi/admin, yangi jadvallar/funksiyalar himoyasi.
+-- ---------------------------------------------------------------------------
+reset role;
+insert into public.moderation_events (chat_id, user_id, group_id, kind, excerpt, confidence)
+values (-1009102, 900005, 910002, 'conflict', 'Group B maxfiy parcha', 0.9);
+insert into public.moderation_ai_usage (group_id, day, count) values (910001, '2026-12-17', 1);
+
+-- Ustoz A faqat o'z guruhi uchun 'scheduled' e'lon yarata oladi.
+select public._rls_actor('22222222-2222-2222-2222-222222222222');
+set local role authenticated;
+do $$
+declare v_ok boolean := false;
+begin
+  begin
+    insert into public.announcements (public_token, title, group_id, status, publish_at)
+    values ('rls-teacher-sched-aaaaaaaaaaaa', 'Teacher A scheduled', 910001, 'scheduled', now() + interval '1 hour');
+    v_ok := true;
+  exception when insufficient_privilege then
+    v_ok := false;
+  end;
+  if not v_ok then
+    raise notice 'FAIL: Teacher A o''z guruhi uchun scheduled e''lon yarata olmadi';
+    perform set_config('rls_test.failures', (coalesce(nullif(current_setting('rls_test.failures', true), '')::int, 0) + 1)::text, false);
+  else
+    raise notice 'PASS: Teacher A o''z guruhi uchun scheduled e''lon yaratdi';
+  end if;
+end $$;
+
+-- Boshqa guruh uchun e'lon yarata olmaydi (RLS).
+do $$
+declare v_blocked boolean := false;
+begin
+  begin
+    insert into public.announcements (public_token, title, group_id, status, publish_at)
+    values ('rls-teacher-forbidden-aaaaaaa', 'Teacher A forbidden', 910002, 'scheduled', now() + interval '1 hour');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if v_blocked then
+    raise notice 'PASS: Teacher A boshqa guruhga e''lon yarata olmaydi';
+  else
+    raise notice 'FAIL: Teacher A boshqa guruhga e''lon yarata oldi';
+    perform set_config('rls_test.failures', (coalesce(nullif(current_setting('rls_test.failures', true), '')::int, 0) + 1)::text, false);
+  end if;
+end $$;
+
+-- Ustoz A o'z guruhi scheduled e'lonini ko'radi, B guruhini ko'rmaydi.
+select public._rls_eq(
+  (select count(*) from public.announcements where public_token = 'rls-teacher-sched-aaaaaaaaaaaa'),
+  1,
+  'Teacher A: own scheduled announcement visible'
+);
+select public._rls_eq(
+  (select count(*) from public.announcements where group_id = 910002),
+  0,
+  'Teacher A: group B scheduled announcement hidden'
+);
+-- moderation_events: faqat o'z guruhi (excerpt bilan), B guruhi matni ko'rinmaydi.
+select public._rls_eq(
+  (select count(*) from public.moderation_events),
+  1,
+  'Teacher A: moderation events own group only (3c)'
+);
+select public._rls_eq(
+  (select count(*) from public.moderation_events where excerpt = 'Group B maxfiy parcha'),
+  0,
+  'Teacher A: group B moderation excerpt hidden'
+);
+select public._rls_eq(
+  (select count(*) from public.moderation_ai_usage),
+  0,
+  'Teacher A: moderation_ai_usage hidden'
+);
+-- worker_leases va moderation_ai_usage: ustoz kira olmaydi (worker_leases umuman yo'q).
+do $$
+declare v_blocked boolean := false;
+begin
+  begin
+    perform count(*) from public.worker_leases;
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if v_blocked then
+    raise notice 'PASS: Teacher A worker_leases o''qiy olmaydi';
+  else
+    raise notice 'FAIL: Teacher A worker_leases o''qidi';
+    perform set_config('rls_test.failures', (coalesce(nullif(current_setting('rls_test.failures', true), '')::int, 0) + 1)::text, false);
+  end if;
+end $$;
+-- Ustoz outbox ga yozolmaydi.
+do $$
+declare v_blocked boolean := false;
+begin
+  begin
+    insert into public.outbox (chat_id, kind, payload, dedupe_key)
+    values (-1009101, 'rls_forbidden', '{}'::jsonb, 'rls_forbidden_key');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if v_blocked then
+    raise notice 'PASS: Teacher A outbox ga yozolmaydi';
+  else
+    raise notice 'FAIL: Teacher A outbox ga yozdi';
+    perform set_config('rls_test.failures', (coalesce(nullif(current_setting('rls_test.failures', true), '')::int, 0) + 1)::text, false);
+  end if;
+end $$;
+reset role;
+
+-- Admin: barcha moderation_events (excerpt bilan), moderation_ai_usage ko'radi;
+-- worker_leases ga authenticated (admin ham) kira olmaydi.
+select public._rls_actor('11111111-1111-1111-1111-111111111111');
+set local role authenticated;
+select public._rls_eq(
+  (select count(*) from public.moderation_events where excerpt = 'Group B maxfiy parcha'),
+  1,
+  'Admin: moderation excerpt visible'
+);
+select public._rls_eq(
+  (select count(*) from public.moderation_ai_usage),
+  1,
+  'Admin: moderation_ai_usage visible'
+);
+do $$
+declare v_blocked boolean := false;
+begin
+  begin
+    perform count(*) from public.worker_leases;
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if v_blocked then
+    raise notice 'PASS: Admin (authenticated) worker_leases o''qiy olmaydi (faqat service_role)';
+  else
+    raise notice 'FAIL: Admin (authenticated) worker_leases o''qidi';
+    perform set_config('rls_test.failures', (coalesce(nullif(current_setting('rls_test.failures', true), '')::int, 0) + 1)::text, false);
+  end if;
+end $$;
+reset role;
+
+-- Anon: yangi jadvallar va funksiyalar bloklangan.
+do $$
+declare
+  v_item text;
+  v_blocked boolean;
+begin
+  foreach v_item in array array[
+    'select count(*) from public.worker_leases',
+    'select count(*) from public.moderation_ai_usage',
+    'select count(*) from public.outbox',
+    'select public.outbox_claim(1, 20, 25, ''anon'')',
+    'select public.worker_lease_acquire(''rls_anon'', ''anon'', 60)',
+    'select public.worker_lease_release(''rls_anon'', ''anon'')',
+    'select public.moderation_ai_consume(910001, 1)'
+  ] loop
+    v_blocked := false;
+    set local role anon;
+    begin
+      execute v_item;
+    exception when insufficient_privilege then
+      v_blocked := true;
+    end;
+    reset role;
+    if v_blocked then
+      raise notice 'PASS: anon bloklandi -> %', v_item;
+    else
+      raise notice 'FAIL: anon bajardi -> %', v_item;
+      perform set_config('rls_test.failures', (coalesce(nullif(current_setting('rls_test.failures', true), '')::int, 0) + 1)::text, false);
+    end if;
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- CLEANUP: read the result into psql variables, then ROLLBACK everything.
 -- The transaction rollback removes all test rows, test users, helper
 -- functions and trigger test rows. The database stays clean.

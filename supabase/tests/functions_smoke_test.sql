@@ -1,11 +1,15 @@
--- Smoke test: public.leaderboard() va public.apply_daily_penalties()
--- Ikki holatda: bo'sh ma'lumot va to'ldirilgan (test) ma'lumot.
--- Tranzaksiya ichida ishlaydi va oxirida rollback qiladi - baza toza qoladi.
+-- ---------------------------------------------------------------------------
+-- Smoke test: public functions (leaderboard, penalties, AI layer, 3c worker).
+-- Runs inside one transaction and rolls back at the end - the database stays clean.
 --
--- Ishga tushirish:
+-- Usage:
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/functions_smoke_test.sql
 --
--- Eslatma: migratsiyalar (20261215000400_hardening.sql) qo'llangan bo'lishi shart.
+-- Exit code: 0 and "SMOKE TEST PASSED" on success; non-zero on any error.
+-- NOTE: SET LOCAL ROLE lasts until the end of the transaction, so every
+-- negative role block resets the role (reset role) before the next check.
+-- Requires all migrations (including 20261216000200_templates_outbox.sql).
+-- ---------------------------------------------------------------------------
 
 begin;
 
@@ -408,6 +412,7 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: anon leaderboard chaqira oldi';
   end if;
@@ -424,6 +429,7 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: anon apply_daily_penalties chaqira oldi';
   end if;
@@ -441,6 +447,7 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: anon ai_daily_consume chaqira oldi';
   end if;
@@ -457,6 +464,7 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: anon ai_daily_refund chaqira oldi';
   end if;
@@ -473,6 +481,7 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: anon ai_alert_claim chaqira oldi';
   end if;
@@ -489,6 +498,7 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: authenticated ai_daily_consume chaqira oldi';
   end if;
@@ -505,6 +515,7 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: authenticated ai_daily_refund chaqira oldi';
   end if;
@@ -521,11 +532,206 @@ begin
   exception when insufficient_privilege then
     v_blocked := true;
   end;
+  reset role;
   if not v_blocked then
     raise exception 'SMOKE TEST FAILED: authenticated ai_alert_claim chaqira oldi';
   end if;
   raise notice 'OK: authenticated ai_alert_claim chaqira olmaydi';
 end $$;
 
+-- ===========================================================================
+-- C) 3c: worker lease, outbox_claim, moderation_ai_consume
+-- ===========================================================================
+
+-- C0) service_role bu funksiyalarni chaqira oladi (worker ishlatadigan rol).
+reset role;
+set local role service_role;
+select public._smoke_eq(
+  current_user::text,
+  'service_role',
+  'service_role: C bolimi service_role ostida ishlaydi'
+);
+
+-- C1) Worker lease: ikki worker bir vaqtda olmaydi, muddat tugagach qayta olinadi.
+select public._smoke_eq(
+  public.worker_lease_acquire('smoke_lease', 'a', 240, '2040-01-01 00:00:00+00')::text,
+  'true',
+  'worker_lease_acquire: birinchi worker oladi'
+);
+select public._smoke_eq(
+  public.worker_lease_acquire('smoke_lease', 'b', 240, '2040-01-01 00:00:00+00')::text,
+  'false',
+  'worker_lease_acquire: ikkinchi worker o''tkazib yuboradi'
+);
+select public._smoke_eq(
+  public.worker_lease_acquire('smoke_lease', 'b', 240, '2040-01-01 00:04:01+00')::text,
+  'true',
+  'worker_lease_acquire: muddat tugagach qayta olinadi'
+);
+select public._smoke_eq(
+  public.worker_lease_release('smoke_lease', 'a', '2040-01-01 00:04:02+00')::text,
+  'false',
+  'worker_lease_release: boshqa owner bo''shatolmaydi'
+);
+select public._smoke_eq(
+  public.worker_lease_release('smoke_lease', 'b', '2040-01-01 00:04:02+00')::text,
+  'true',
+  'worker_lease_release: owner bo''shatadi'
+);
+select public._smoke_eq(
+  public.worker_lease_acquire('smoke_lease', 'c', 240, '2040-01-01 00:04:03+00')::text,
+  'true',
+  'worker_lease_acquire: bo''shatilgach darhol olinadi'
+);
+
+-- C2) outbox_claim: per-chat chegarasi va dedupe.
+insert into public.outbox (chat_id, kind, payload, status, scheduled_at, dedupe_key)
+values
+  (-1009901, 'smoke', '{"text":"a"}'::jsonb, 'pending', '2040-01-01 00:00:00+00', 'smoke:1'),
+  (-1009901, 'smoke', '{"text":"b"}'::jsonb, 'pending', '2040-01-01 00:00:00+00', 'smoke:2'),
+  (-1009901, 'smoke', '{"text":"c"}'::jsonb, 'pending', '2040-01-01 00:00:00+00', 'smoke:3'),
+  (-1009902, 'smoke', '{"text":"d"}'::jsonb, 'pending', '2040-01-01 00:00:00+00', 'smoke:4');
+
+select public._smoke_eq(
+  (select count(*)::text from public.outbox_claim(10, 2, 25, 'smoke', '2040-01-01 00:00:05+00')),
+  '3',
+  'outbox_claim: per-chat 2 + boshqa chatdan 1 = 3'
+);
+select public._smoke_eq(
+  (select count(*)::text from public.outbox_claim(10, 2, 25, 'smoke', '2040-01-01 00:00:06+00')),
+  '0',
+  'outbox_claim: hozir sending bo''lganlar hisobga olinadi'
+);
+-- Qotib qolgan sending (5 daqiqadan oshgan) qayta olinadi.
+select public._smoke_eq(
+  (select count(*)::text from public.outbox_claim(10, 20, 25, 'smoke', '2040-01-01 00:05:10+00')),
+  '4',
+  'outbox_claim: qotib qolgan sending qayta olinadi'
+);
+-- Dedupe key takrorlanmaydi.
+do $$
+declare v_blocked boolean := false;
+begin
+  begin
+    insert into public.outbox (chat_id, kind, payload, dedupe_key)
+    values (-1009901, 'smoke', '{}'::jsonb, 'smoke:1');
+  exception when unique_violation then
+    v_blocked := true;
+  end;
+  reset role;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: outbox dedupe_key takrorlandi';
+  end if;
+  raise notice 'OK: outbox dedupe_key unikal';
+end $$;
+-- Global tezlik: oxirgi 1 soniyada 25 ta sent bo'lsa claim bo'sh qaytadi.
+insert into public.outbox (chat_id, kind, payload, status, sent_at)
+select -1009903 - g, 'smoke', '{"text":"s"}'::jsonb, 'sent', '2040-01-02 00:00:00.5+00'
+from generate_series(1, 25) g;
+insert into public.outbox (chat_id, kind, payload, status, scheduled_at)
+values (-1009904, 'smoke', '{"text":"late"}'::jsonb, 'pending', '2040-01-02 00:00:00+00');
+select public._smoke_eq(
+  (select count(*)::text from public.outbox_claim(10, 20, 25, 'smoke', '2040-01-02 00:00:01+00')),
+  '0',
+  'outbox_claim: global 25/s chegarasi ishlaydi'
+);
+
+-- C3) moderation_ai_consume: guruh kunlik chegarasi (topshiriq limitidan mustaqil).
+insert into public.groups (chat_id, title, active) values (-1009905, 'Smoke Mod Group', true);
+select public._smoke_eq(
+  (select public.moderation_ai_consume(id, 1, '2040-01-01 00:00:00+00')::text
+   from public.groups where chat_id = -1009905),
+  '2040-01-01',
+  'moderation_ai_consume: birinchi chaqiruv kunni qaytaradi'
+);
+select public._smoke_eq(
+  (select coalesce(public.moderation_ai_consume(id, 1, '2040-01-01 00:00:00+00')::text, 'limit')
+   from public.groups where chat_id = -1009905),
+  'limit',
+  'moderation_ai_consume: limitdan keyin null'
+);
+
+-- C4) Anon/authenticated yangi funksiyalarni chaqira olmaydi va definer search_path bo'sh.
+do $$
+declare v_blocked boolean := false;
+begin
+  set local role anon;
+  begin
+    perform public.outbox_claim(1, 20, 25, 'smoke_anon');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  reset role;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: anon outbox_claim chaqira oldi';
+  end if;
+  raise notice 'OK: anon outbox_claim chaqira olmaydi';
+end $$;
+
+do $$
+declare v_blocked boolean := false;
+begin
+  set local role anon;
+  begin
+    perform public.worker_lease_acquire('smoke_anon', 'anon', 60);
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  reset role;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: anon worker_lease_acquire chaqira oldi';
+  end if;
+  raise notice 'OK: anon worker_lease_acquire chaqira olmaydi';
+end $$;
+
+do $$
+declare v_blocked boolean := false;
+begin
+  set local role authenticated;
+  begin
+    perform public.outbox_claim(1, 20, 25, 'smoke_auth');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  reset role;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: authenticated outbox_claim chaqira oldi';
+  end if;
+  raise notice 'OK: authenticated outbox_claim chaqira olmaydi';
+end $$;
+
+do $$
+declare v_blocked boolean := false;
+begin
+  set local role authenticated;
+  begin
+    perform public.moderation_ai_consume(1, 1);
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  reset role;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: authenticated moderation_ai_consume chaqira oldi';
+  end if;
+  raise notice 'OK: authenticated moderation_ai_consume chaqira olmaydi';
+end $$;
+
+do $$
+declare v_bad integer;
+begin
+  select count(*) into v_bad
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public'
+    and p.proname in ('outbox_claim', 'worker_lease_acquire', 'worker_lease_release', 'moderation_ai_consume')
+    and not exists (
+      select 1 from unnest(coalesce(p.proconfig, '{}'::text[])) c where c in ('search_path=', 'search_path=""')
+    );
+  if v_bad > 0 then
+    raise exception 'SMOKE TEST FAILED: 3c funksiyalarida search_path = '''' emas (% ta)', v_bad;
+  end if;
+  raise notice 'OK: 3c SECURITY DEFINER funksiyalarida search_path = ''''';
+end $$;
+
 reset role;
 rollback;
+\echo SMOKE TEST PASSED

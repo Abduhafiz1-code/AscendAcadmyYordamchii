@@ -538,13 +538,19 @@ Deno.test("guruh superguruhga aylansa chat_id hamma jadvalda yangilanadi", async
   client.table("tasks").push({ id: 1, chat_id: -1001 });
   client.table("submissions").push({ id: 2, chat_id: -1001 });
   client.table("topics").push({ id: 3, chat_id: -1001 });
+  client.table("outbox").push({ id: 4, chat_id: -1001, status: "pending" });
+  client.table("outbox").push({ id: 5, chat_id: -1001, status: "sent" });
+  client.table("moderation_events").push({ id: 6, chat_id: -1001 });
   client.table("bot_chats").push({ chat_id: -1001, title: "Eski guruh", active: true });
   client.table("app_settings").push({ id: true, group_chat_id: -1001 });
 
   await fakeDb(client).migrateChat(-1001, -2002, "Yangi guruh");
 
-  for (const table of ["tasks", "submissions", "topics"]) {
+  for (const table of ["tasks", "submissions", "topics", "moderation_events"]) {
     assertEquals(client.table(table)[0].chat_id, -2002, `${table} yangilanishi kerak`);
+  }
+  for (const row of client.table("outbox")) {
+    assertEquals(row.chat_id, -2002, "outbox kutilayotgan/yuborilgan qatorlari chat_id yangilanadi");
   }
   const chats = client.table("bot_chats");
   assertEquals(chats.some((chat) => chat.chat_id === -1001), false, "eski guruh o'chiriladi");

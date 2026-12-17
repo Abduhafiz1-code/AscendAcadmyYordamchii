@@ -356,6 +356,74 @@ export interface InviteRow {
   created_at: string;
 }
 
+export interface TemplateRow {
+  id: number;
+  key: string;
+  chat_id: number | null;
+  title: string;
+  body: string;
+  enabled: boolean;
+  send_time: string | null;
+  repeat_count: number;
+  repeat_interval_minutes: number;
+  updated_at: string;
+}
+
+export interface OutboxRow {
+  id: number;
+  chat_id: number;
+  thread_id: number | null;
+  kind: string;
+  payload: Record<string, unknown>;
+  status: "pending" | "sending" | "sent" | "failed";
+  attempts: number;
+  scheduled_at: string;
+  next_attempt_at: string | null;
+  sent_at: string | null;
+  last_error: string | null;
+  dedupe_key: string | null;
+  locked_at: string | null;
+  claimed_by: string | null;
+  parse_mode: string | null;
+  reply_to_message_id: number | null;
+  reply_markup: Record<string, unknown> | null;
+  disable_notification: boolean;
+  created_at: string;
+}
+
+export interface ModerationEventRow {
+  id: number;
+  chat_id: number | null;
+  message_id: number | null;
+  user_id: number | null;
+  group_id: number | null;
+  kind: string;
+  severity: string;
+  detail: string | null;
+  excerpts?: string | null;
+  excerpt?: string | null;
+  confidence?: number | null;
+  signals?: Record<string, unknown>;
+  status: string;
+  acted_by?: number | null;
+  acted_at?: string | null;
+  warning_sent_at?: string | null;
+  teacher_notified_at?: string | null;
+  created_at: string;
+}
+
+export interface ScheduledAnnouncementRow {
+  id: number;
+  public_token: string;
+  title: string;
+  period_kind: string;
+  group_id: number | null;
+  status: string;
+  publish_at: string | null;
+  published_at: string | null;
+  announced_at: string | null;
+}
+
 export interface BotSession {
   chat_id: number;
   user_id: number;

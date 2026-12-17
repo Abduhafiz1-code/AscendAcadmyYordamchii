@@ -14,6 +14,8 @@ import { mentionList, splitSubmitters } from "../logic/deadlineReport.ts";
 import { extractDue, parseDue, splitAnswerKey } from "../logic/taskParse.ts";
 import { esc, fmtDateTime, fmtPoints, truncate } from "../logic/format.ts";
 import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
+import { templateText } from "../logic/templates.ts";
+import { outboxDedupeKey } from "../logic/outbox.ts";
 import { startBotKeyboard, taskKeyboard, topicTypeKeyboard } from "../ui.ts";
 import {
   commandArgs,
@@ -366,7 +368,36 @@ export async function createTaskFromContent(
         hours: dueHours,
       }),
   );
-  // Guruhga xabar yozmaymiz — faqat 👌 reaksiya: bot vazifani qabul qildi.
+  // Yangi vazifa xabari — shablondan (new_task), outbox navbati orqali.
+  // Ustoz o'zi belgilagan vaqtda yuboriladi: quiet hours'ga bog'liq emas.
+  if ((kind === "class" || kind === "self_study") && typeof ctx.db.enqueueOutbox === "function") {
+    try {
+      const rows = typeof ctx.db.templateRows === "function"
+        ? await ctx.db.templateRows(ctx.chatId).catch(() => [])
+        : [];
+      const groupTitle = (typeof ctx.db.chatTitle === "function"
+        ? await ctx.db.chatTitle(ctx.chatId).catch(() => null)
+        : null) ?? ctx.settings.group_title ?? "";
+      const rendered = templateText(rows, "new_task", ctx.chatId, {
+        vazifa: truncate(prompt, 160),
+        muddat: fmtDateTime(dueAt.toISOString(), ctx.settings.tz),
+        guruh: groupTitle,
+      });
+      if (rendered.enabled) {
+        await ctx.db.enqueueOutbox({
+          chat_id: ctx.chatId,
+          thread_id: ctx.threadId ?? null,
+          kind: "new_task",
+          text: rendered.text,
+          dedupe_key: outboxDedupeKey("new_task", ctx.chatId, createdTask.id, "all", "create"),
+          reply_to_message_id: message.message_id ?? null,
+        });
+      }
+    } catch (error) {
+      console.error("new_task outbox ga qo'yilmadi", error);
+    }
+  }
+  // Guruhga faqat 👌 reaksiya: bot vazifani qabul qildi.
   await ctx.tg.reactSafe(ctx.chatId, message.message_id, REACTION.taskPosted);
 }
 

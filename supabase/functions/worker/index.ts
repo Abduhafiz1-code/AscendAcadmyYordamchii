@@ -16,6 +16,8 @@ import { esc, fmtDate, fmtPoints, truncate } from "../_shared/logic/format.ts";
 import { jsonResponse } from "../_shared/runtime.ts";
 import { botApi } from "../_shared/telegram.ts";
 import { processAiQueue } from "../_shared/logic/aiQueue.ts";
+import { drainOutbox } from "../_shared/logic/outbox.ts";
+import { runWorkerTick, type WorkerDb } from "../_shared/logic/scheduler.ts";
 import { setAiTelemetrySink } from "../_shared/logic/aiTelemetry.ts";
 import { fill, T } from "../_shared/texts.ts";
 import type { SettingsRow, TaskRow, UserRow } from "../_shared/types.ts";
@@ -25,25 +27,29 @@ type Action = "tick" | "daily" | "weekly" | "ai" | "all";
 async function sendStaff(
   settings: SettingsRow,
   text: string,
+  dedupeBase?: string,
 ): Promise<void> {
-  const tg = botApi();
   const database = db();
+  const nowIso = new Date().toISOString();
   if (settings.group_chat_id && settings.staff_thread_id) {
-    try {
-      await tg.sendMessage(Number(settings.group_chat_id), text, {
-        threadId: Number(settings.staff_thread_id),
-      });
-      return;
-    } catch (error) {
-      console.error("staff topic xabari yuborilmadi", error);
-    }
+    const queued = await database.enqueueOutbox({
+      chat_id: Number(settings.group_chat_id),
+      thread_id: Number(settings.staff_thread_id),
+      kind: "staff_report",
+      text,
+      dedupe_key: dedupeBase ? `${dedupeBase}:${Number(settings.group_chat_id)}:all:staff` : null,
+      scheduled_at: nowIso,
+    }).catch(() => false);
+    if (queued) return;
   }
   for (const staff of await database.staff()) {
-    try {
-      await tg.sendMessage(Number(staff.tg_id), text);
-    } catch (error) {
-      console.error("staff DM yuborilmadi", staff.id, error);
-    }
+    await database.enqueueOutbox({
+      chat_id: Number(staff.tg_id),
+      kind: "staff_report",
+      text,
+      dedupe_key: dedupeBase ? `${dedupeBase}:${Number(staff.tg_id)}:${staff.id}:dm` : null,
+      scheduled_at: nowIso,
+    }).catch(() => undefined);
   }
 }
 
@@ -291,7 +297,7 @@ async function daily(settings: SettingsRow): Promise<Record<string, number | str
     penalties: penaltyCount,
     top: summarizeTop(events, students),
   });
-  await sendStaff(settings, report);
+  await sendStaff(settings, report, `daily_report:${day}`);
 
   // Bugun topshirganlarga: "erta tugatdingiz — qo'shimcha vazifa oling".
   let nudged = 0;
@@ -299,13 +305,14 @@ async function daily(settings: SettingsRow): Promise<Record<string, number | str
     const submitted = new Set(submissions.map((row) => row.user_id));
     for (const student of students) {
       if (!submitted.has(student.id) || !student.dm_open) continue;
-      try {
-        await botApi().sendMessage(Number(student.tg_id), T.bonusNudge, { markup: bonusTaskKeyboard() });
-        nudged += 1;
-      } catch (error) {
-        console.error("bonus eslatmasi yuborilmadi", student.id, error);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 60)); // Telegram limitlariga hurmat
+      const queued = await database.enqueueOutbox({
+        chat_id: Number(student.tg_id),
+        kind: "bonus_nudge",
+        text: T.bonusNudge,
+        reply_markup: bonusTaskKeyboard() as unknown as Record<string, unknown>,
+        dedupe_key: `bonus_nudge:${Number(student.tg_id)}:${day}:${student.id}:dm`,
+      }).catch(() => false);
+      if (queued) nudged += 1;
     }
   }
 
@@ -362,7 +369,43 @@ export async function runAction(action: Action): Promise<Record<string, unknown>
   });
   const settings = await database.getSettings();
   const result: Record<string, unknown> = { action };
-  if (action === "tick" || action === "all") result.tick = await tick(settings);
+  if (action === "tick" || action === "all") {
+    // Rejalashtiruvchi + worker lease (ikki cron ustma-ust ishlasa bittasi o'tkazib yuboradi).
+    result.tick = await runWorkerTick(database as unknown as WorkerDb, {
+      owner: crypto.randomUUID(),
+      publicBase: env("WEB_PUBLIC_URL") ?? "",
+    });
+    // Outbox navbati: cheklangan sondagi xabarlar, per-chat/global tezlik bilan.
+    try {
+      const botSettings = await database.getBotSettings(["outbox"]).catch(
+        () => ({} as Record<string, Record<string, unknown> | null>),
+      );
+      const ob = (botSettings.outbox ?? {}) as Record<string, unknown>;
+      const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
+      result.outbox = await drainOutbox({
+        batchPerTick: Number(ob.batch_per_tick ?? 10),
+        perChatPerMin: Number(ob.per_chat_per_min ?? 20),
+        globalPerSec: Number(ob.global_per_sec ?? 25),
+        maxAttempts: Number(ob.max_attempts ?? 5),
+        workerId,
+        claim: (limit, perChat, globalPerSec) =>
+          database.claimOutbox(limit, perChat, globalPerSec, workerId),
+        markSent: (id, messageId) => database.markOutboxSent(id, messageId),
+        markFailed: (id, reason) => database.markOutboxFailed(id, reason),
+        reschedule: (id, at, reason) => database.rescheduleOutbox(id, at, reason),
+        logError: (input) =>
+          database.insertErrorLog({
+            source: "outbox",
+            level: "error",
+            message: input.message,
+            detail: input.detail,
+          }),
+        send: (chatId, text, opts) => botApi().sendMessage(chatId, text, opts),
+      });
+    } catch (error) {
+      console.error("outbox navbati xatosi", error);
+    }
+  }
   // 4.5) Ikkala AI ham ishlamagan javoblar navbati — qayta baholash.
   if (action === "tick" || action === "ai" || action === "all") {
     try {

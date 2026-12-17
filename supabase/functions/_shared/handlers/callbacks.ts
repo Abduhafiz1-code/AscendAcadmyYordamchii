@@ -10,9 +10,11 @@ import { handleExcuseCallback } from "./excuse.ts";
 import { tourStep } from "./tour.ts";
 import { sendDailyTask } from "./private.ts";
 import { reviewJointStudy } from "./jointStudy.ts";
+import { handleModerationCallback } from "./moderation.ts";
 import { leaveStaffRole } from "./roles.ts";
 import { REACTION } from "../telegram.ts";
 import { topicTypeLabel } from "../logic/routing.ts";
+import { templateText } from "../logic/templates.ts";
 import type { SubmissionRow, TgReplyMarkup } from "../types.ts";
 
 async function editOrSend(
@@ -79,7 +81,28 @@ async function handleGradeAction(ctx: AppContext, parts: string[]): Promise<stri
       reviewed_by: ctx.sender.id,
       reviewed_at: new Date().toISOString(),
     });
-    await sendToStudent(ctx, submission, T.retryAllowed);
+    const task = await ctx.db.taskById(submission.task_id);
+    if (typeof ctx.db.enqueueOutbox === "function") {
+      const rows = typeof ctx.db.templateRows === "function"
+        ? await ctx.db.templateRows(submission.chat_id ?? null).catch(() => [])
+        : [];
+      const rendered = templateText(rows, "resubmit", submission.chat_id ?? null, {
+        ism: (await ctx.db.userById(submission.user_id))?.full_name ?? "O'quvchi",
+        vazifa: task?.title ?? task?.prompt ?? "Vazifa",
+        sabab: "ustoz qayta yuborishni so'radi",
+      });
+      const student = await ctx.db.userById(submission.user_id);
+      if (rendered.enabled && student) {
+        await ctx.db.enqueueOutbox({
+          chat_id: Number(student.tg_id),
+          kind: "resubmit",
+          text: rendered.text,
+          dedupe_key: `resubmit:${Number(student.tg_id)}:${submission.id}:${student.id}:${Date.now()}`,
+        }).catch(() => undefined);
+      }
+    } else {
+      await sendToStudent(ctx, submission, T.retryAllowed);
+    }
     if (submission.chat_id && submission.message_id) {
       await ctx.tg.reactSafe(
         Number(submission.chat_id),
@@ -249,6 +272,9 @@ export async function handleCallback(ctx: AppContext): Promise<void> {
       toast = " ";
     } else if (head === "t") {
       toast = await handleTaskAction(ctx, parts);
+    } else if (head === "mod") {
+      const result = await handleModerationCallback(ctx, parts);
+      toast = result.toast;
     } else if (head === "lg") {
       // O'rta ishonch bilan o'qilgan matnni tasdiqlash: lg:<submissionId>:ok|fix
       const submissionId = Number(parts[1]);

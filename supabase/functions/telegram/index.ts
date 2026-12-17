@@ -13,6 +13,7 @@ import { botApi } from "../_shared/telegram.ts";
 import { setAiTelemetrySink } from "../_shared/logic/aiTelemetry.ts";
 import { handleCallback } from "../_shared/handlers/callbacks.ts";
 import { handleGroup } from "../_shared/handlers/group.ts";
+import { handleModeration } from "../_shared/handlers/moderation.ts";
 import { handlePrivate } from "../_shared/handlers/private.ts";
 import { handleSystemUpdate } from "../_shared/handlers/system.ts";
 import type { TgUpdate } from "../_shared/types.ts";
@@ -66,6 +67,12 @@ async function handleUpdate(update: TgUpdate): Promise<void> {
   }
   if (ctx.isChannel) return;
   if (ctx.isGroup) {
+    // Janjal/spam filtri xabarni qayta ishlashni to'xtatmaydi.
+    try {
+      await handleModeration(ctx);
+    } catch (error) {
+      console.error("moderatsiya xatosi", error);
+    }
     await handleGroup(ctx);
     return;
   }

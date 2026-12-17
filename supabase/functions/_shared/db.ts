@@ -12,7 +12,11 @@ import type {
   SubmissionState,
   SubmissionStatus,
   TaskKind,
+  ModerationEventRow,
+  OutboxRow,
+  ScheduledAnnouncementRow,
   TaskRow,
+  TemplateRow,
   TgMessage,
   TopicRow,
   TopicType,
@@ -373,7 +377,7 @@ export class Db {
       { onConflict: "chat_id" },
     );
     await this.client.from("bot_chats").delete().eq("chat_id", oldId);
-    for (const table of ["tasks", "submissions", "topics"]) {
+    for (const table of ["tasks", "submissions", "topics", "outbox", "moderation_events"]) {
       const { error } = await this.client.from(table).update({ chat_id: newId })
         .eq("chat_id", oldId);
       if (error) console.error(`chat migratsiyasi (${table})`, error.message);
@@ -1466,6 +1470,307 @@ export class Db {
     const iso = olderThan.toISOString();
     await this.client.from("processed_updates").delete().lt("created_at", iso);
     await this.client.from("bot_sessions").delete().lt("updated_at", iso);
+  }
+
+  // ------------------------------------------------------- shablonlar / outbox
+  /** Shu chat uchun shablonlar: guruh + global qatorlar. */
+  async templateRows(chatId: number | null): Promise<TemplateRow[]> {
+    let query = this.client.from("message_templates").select("*");
+    query = chatId != null
+      ? query.or(`chat_id.is.null,chat_id.eq.${Number(chatId)}`)
+      : query.is("chat_id", null);
+    return unwrapMany(await query.limit(200), "message_templates") as TemplateRow[];
+  }
+
+  /** Outbox navbatiga qo'shadi. dedupe_key takrorlansa false qaytaradi. */
+  async enqueueOutbox(input: {
+    chat_id: number;
+    thread_id?: number | null;
+    kind: string;
+    text: string;
+    dedupe_key?: string | null;
+    scheduled_at?: string;
+    parse_mode?: string | null;
+    reply_to_message_id?: number | null;
+    reply_markup?: Record<string, unknown> | null;
+    disable_notification?: boolean;
+  }): Promise<boolean> {
+    const row = {
+      chat_id: Number(input.chat_id),
+      thread_id: input.thread_id ?? null,
+      kind: input.kind,
+      payload: { text: input.text },
+      status: "pending",
+      dedupe_key: input.dedupe_key ?? null,
+      scheduled_at: input.scheduled_at ?? new Date().toISOString(),
+      parse_mode: input.parse_mode ?? "HTML",
+      reply_to_message_id: input.reply_to_message_id ?? null,
+      reply_markup: input.reply_markup ?? null,
+      disable_notification: Boolean(input.disable_notification),
+    };
+    const { error } = await this.client.from("outbox").insert(row);
+    if (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "23505") return false;
+      throw new Error(`outbox insert: ${error.message}`);
+    }
+    return true;
+  }
+
+  async claimOutbox(
+    batch: number,
+    perChatPerMin: number,
+    globalPerSec: number,
+    worker: string,
+  ): Promise<OutboxRow[]> {
+    const { data, error } = await this.client.rpc("outbox_claim", {
+      p_batch: batch,
+      p_per_chat_per_min: perChatPerMin,
+      p_global_per_sec: globalPerSec,
+      p_worker: worker,
+    });
+    if (error) throw new Error(`outbox_claim: ${error.message}`);
+    return (data ?? []) as OutboxRow[];
+  }
+
+  async markOutboxSent(id: number, messageId?: number): Promise<void> {
+    const patch: Record<string, unknown> = {
+      status: "sent",
+      sent_at: new Date().toISOString(),
+      locked_at: null,
+      last_error: null,
+    };
+    if (messageId) patch.payload = { sent_message_id: messageId };
+    const { error } = await this.client.from("outbox").update(patch).eq("id", id);
+    if (error) throw new Error(`outbox sent: ${error.message}`);
+  }
+
+  async markOutboxFailed(id: number, reason: string): Promise<void> {
+    const { error } = await this.client.from("outbox")
+      .update({ status: "failed", last_error: reason.slice(0, 200), locked_at: null })
+      .eq("id", id);
+    if (error) throw new Error(`outbox failed: ${error.message}`);
+  }
+
+  async rescheduleOutbox(id: number, nextAttemptAt: string, reason: string): Promise<void> {
+    const { error } = await this.client.from("outbox")
+      .update({
+        status: "pending",
+        next_attempt_at: nextAttemptAt,
+        last_error: reason.slice(0, 200),
+        locked_at: null,
+        claimed_by: null,
+      })
+      .eq("id", id);
+    if (error) throw new Error(`outbox reschedule: ${error.message}`);
+  }
+
+  /** Worker lease: atomik olish (muddat tugagan bo'lsa qayta olinadi). */
+  async acquireLease(name: string, owner: string, ttlSeconds = 240): Promise<boolean> {
+    const { data, error } = await this.client.rpc("worker_lease_acquire", {
+      p_name: name,
+      p_owner: owner,
+      p_ttl_seconds: ttlSeconds,
+    });
+    if (error) throw new Error(`worker_lease_acquire: ${error.message}`);
+    return Boolean(data);
+  }
+
+  async releaseLease(name: string, owner: string): Promise<void> {
+    const { error } = await this.client.rpc("worker_lease_release", {
+      p_name: name,
+      p_owner: owner,
+    });
+    if (error) throw new Error(`worker_lease_release: ${error.message}`);
+  }
+
+  // ------------------------------------------------ rejalashtiruvchi yordamchilari
+  async eligibleStudents(chatId: number): Promise<UserRow[]> {
+    try {
+      const { data: group } = await this.client.from("groups").select("id")
+        .eq("chat_id", chatId).maybeSingle<{ id: number }>();
+      if (!group) return await this.membersOfChat(chatId);
+      const { data: members, error: memberError } = await this.client.from("group_members")
+        .select("user_id, role, rating_included").eq("group_id", group.id);
+      if (memberError) throw new Error(memberError.message);
+      const included = new Set<number>();
+      for (const row of (members ?? []) as { user_id: number; role: string; rating_included: boolean | null }[]) {
+        if (row.role === "student") included.add(Number(row.user_id));
+        else if (row.role === "admin_student" && row.rating_included === true) {
+          included.add(Number(row.user_id));
+        }
+      }
+      if (included.size === 0) return [];
+      const { data: users, error } = await this.client.from("users").select("*")
+        .in("id", [...included]).eq("status", "active");
+      if (error) throw new Error(error.message);
+      return ((users ?? []) as UserRow[]).filter((user) =>
+        user.role === "student" || user.role === "admin"
+      );
+    } catch (error) {
+      console.error("eligibleStudents o'qilmadi", error);
+      return [];
+    }
+  }
+
+  /** admin_student + rating_included=true bo'lgan admin-o'quvchilar user_id to'plami. */
+  async adminIncludedIds(chatId: number): Promise<Set<number>> {
+    try {
+      const { data: group } = await this.client.from("groups").select("id")
+        .eq("chat_id", chatId).maybeSingle<{ id: number }>();
+      if (!group) return new Set();
+      const { data, error } = await this.client.from("group_members").select("user_id")
+        .eq("group_id", group.id).eq("role", "admin_student").eq("rating_included", true);
+      if (error) throw new Error(error.message);
+      return new Set((data ?? []).map((row: { user_id: number }) => Number(row.user_id)));
+    } catch (error) {
+      console.error("adminIncludedIds o'qilmadi", error);
+      return new Set();
+    }
+  }
+
+  /** Reyting e'lonlari: vaqti kelgan scheduled yoki published+announced emas. */
+  async scheduledAnnouncements(now: Date): Promise<ScheduledAnnouncementRow[]> {
+    const iso = now.toISOString();
+    const { data, error } = await this.client.from("announcements")
+      .select("id, public_token, title, period_kind, group_id, status, publish_at, published_at, announced_at")
+      .or(`and(status.eq.scheduled,or(publish_at.is.null,publish_at.lte.${iso})),and(status.eq.published,announced_at.is.null)`)
+      .order("id", { ascending: true }).limit(20);
+    if (error) throw new Error(`scheduled announcements: ${error.message}`);
+    return (data ?? []) as ScheduledAnnouncementRow[];
+  }
+
+  async claimAnnouncement(id: number, nowIso: string): Promise<boolean> {
+    const { data, error } = await this.client.from("announcements")
+      .update({ status: "published", published_at: nowIso })
+      .eq("id", id).eq("status", "scheduled").select("id");
+    if (error) throw new Error(`claim announcement: ${error.message}`);
+    return ((data ?? []) as { id: number }[]).length > 0;
+  }
+
+  async groupByChat(chatId: number): Promise<{ id: number; title: string; chat_id: number | null } | null> {
+    const { data, error } = await this.client.from("groups").select("id,title,chat_id")
+      .eq("chat_id", chatId).maybeSingle<{ id: number; title: string; chat_id: number | null }>();
+    if (error) throw new Error(`group by chat: ${error.message}`);
+    return data ?? null;
+  }
+
+  async groupById(id: number): Promise<{ id: number; title: string; chat_id: number | null } | null> {
+    const { data, error } = await this.client.from("groups").select("id,title,chat_id")
+      .eq("id", id).maybeSingle<{ id: number; title: string; chat_id: number | null }>();
+    if (error) throw new Error(`group by id: ${error.message}`);
+    return data ?? null;
+  }
+
+  async snapshotCount(announcementId: number): Promise<number> {
+    const { count, error } = await this.client.from("rating_snapshots")
+      .select("id", { count: "exact", head: true }).eq("announcement_id", announcementId);
+    if (error) throw new Error(`snapshot count: ${error.message}`);
+    return count ?? 0;
+  }
+
+  async insertRatingSnapshots(rows: Record<string, unknown>[]): Promise<void> {
+    if (rows.length === 0) return;
+    const { error } = await this.client.from("rating_snapshots").insert(rows);
+    if (error) throw new Error(`rating_snapshots insert: ${error.message}`);
+  }
+
+  async updateAnnouncement(id: number, patch: Record<string, unknown>): Promise<void> {
+    const { error } = await this.client.from("announcements")
+      .update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) throw new Error(`announcements update: ${error.message}`);
+  }
+
+  async purgeModerationExcerpts(before: Date): Promise<number> {
+    const { data, error } = await this.client.from("moderation_events")
+      .update({ excerpt: null }).not("excerpt", "is", null)
+      .lt("created_at", before.toISOString()).select("id");
+    if (error) throw new Error(`purge moderation excerpts: ${error.message}`);
+    return ((data ?? []) as { id: number }[]).length;
+  }
+
+  // ---------------------------------------------------------------- moderatsiya
+  async consumeModerationAi(groupId: number, limit: number): Promise<string | null> {
+    const { data, error } = await this.client.rpc("moderation_ai_consume", {
+      p_group_id: groupId,
+      p_limit: limit,
+    });
+    if (error) throw new Error(`moderation_ai_consume: ${error.message}`);
+    return data ? String(data) : null;
+  }
+
+  async createModerationEvent(input: {
+    chat_id: number;
+    message_id?: number | null;
+    user_id?: number | null;
+    group_id?: number | null;
+    kind: string;
+    severity?: string;
+    detail?: string | null;
+    excerpt?: string | null;
+    confidence?: number | null;
+    signals?: Record<string, unknown>;
+  }): Promise<ModerationEventRow> {
+    return mustOne(
+      await this.client.from("moderation_events").insert(input).select("*").single<ModerationEventRow>(),
+      "moderation_events insert",
+    );
+  }
+
+  async updateModerationEvent(id: number, patch: Record<string, unknown>): Promise<void> {
+    const { error } = await this.client.from("moderation_events").update(patch).eq("id", id);
+    if (error) throw new Error(`moderation_events update: ${error.message}`);
+  }
+
+  /** Atomik qaror: faqat hali ko'rilmagan hodisa o'zgartiriladi. Ikki marta bosilsa ikkinchisi false. */
+  async claimModerationDecision(
+    id: number,
+    chatId: number,
+    status: string,
+    actedBy: number,
+    nowIso: string,
+  ): Promise<boolean> {
+    const { data, error } = await this.client.from("moderation_events")
+      .update({ status, acted_by: actedBy, acted_at: nowIso })
+      .eq("id", id).eq("chat_id", chatId).in("status", ["new", "warned"]).select("id");
+    if (error) throw new Error(`claim moderation decision: ${error.message}`);
+    return ((data ?? []) as { id: number }[]).length > 0;
+  }
+
+  async moderationEventById(id: number): Promise<ModerationEventRow | null> {
+    const { data, error } = await this.client.from("moderation_events").select("*")
+      .eq("id", id).maybeSingle<ModerationEventRow>();
+    if (error) throw new Error(`moderation event: ${error.message}`);
+    return data ?? null;
+  }
+
+  async hasRecentModerationWarning(chatId: number, userId: number, sinceIso: string): Promise<boolean> {
+    const { data, error } = await this.client.from("moderation_events").select("id")
+      .eq("chat_id", chatId).eq("user_id", userId).not("warning_sent_at", "is", null)
+      .gte("warning_sent_at", sinceIso).limit(1);
+    if (error) throw new Error(`moderation cooldown: ${error.message}`);
+    return ((data ?? []) as { id: number }[]).length > 0;
+  }
+
+  async groupTeacherTgIds(chatId: number): Promise<number[]> {
+    try {
+      const { data: group } = await this.client.from("groups").select("id")
+        .eq("chat_id", chatId).maybeSingle<{ id: number }>();
+      if (!group) return [];
+      const { data: members, error } = await this.client.from("group_members")
+        .select("user_id, users(tg_id, role, status)")
+        .eq("group_id", group.id).eq("role", "teacher");
+      if (error) throw new Error(error.message);
+      const out: number[] = [];
+      for (const row of (members ?? []) as unknown as { users: { tg_id: number; role: string; status: string } | { tg_id: number; role: string; status: string }[] | null }[]) {
+        const user = Array.isArray(row.users) ? row.users[0] : row.users;
+        if (user && user.status === "active") out.push(Number(user.tg_id));
+      }
+      return out;
+    } catch (error) {
+      console.error("groupTeacherTgIds o'qilmadi", error);
+      return [];
+    }
   }
 }
 

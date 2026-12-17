@@ -992,6 +992,7 @@ async function publishRating(actor: Actor, db: SupabaseClient, req: Request): Pr
     period?: unknown;
     group_name?: unknown;
     share?: unknown;
+    publish_at?: unknown;
   };
   const title = String(body.title ?? "").trim().slice(0, 120) || "Haftalik reyting";
   const period = ["week", "month", "all", "custom"].includes(String(body.period)) ? String(body.period) : "week";
@@ -1039,84 +1040,55 @@ async function publishRating(actor: Actor, db: SupabaseClient, req: Request): Pr
   }));
   if (top.length === 0) throw new HttpError("Reyting bo'sh — hali ball to'planmagan");
 
+  // D9/D15: web faqat e'lonni `scheduled` qiladi (RLS ostida, faqat ruxsatli guruh).
+  // Snapshot, `published` va outbox'ga xabar qo'yish WORKER da bajariladi.
   const token = `${slugify(title).slice(0, 16)}-${randomToken(20)}`;
   const nowIso = new Date().toISOString();
+  let publishAt = nowIso;
+  if (body.publish_at != null && body.publish_at !== "") {
+    const parsed = new Date(String(body.publish_at));
+    if (Number.isNaN(parsed.getTime())) throw new HttpError("E'lon vaqti noto'g'ri");
+    publishAt = parsed.toISOString();
+  }
   const { data: inserted, error: insertError } = await db.from("announcements").insert({
     public_token: token,
     title,
     period_kind: period,
     group_id: group?.id ?? null,
-    status: "published",
-    published_at: nowIso,
+    status: "scheduled",
+    publish_at: publishAt,
     published_by: actor.uid,
-  }).select("id, public_token, title, period_kind, published_at").single();
+  }).select("id, public_token, title, period_kind, publish_at").single();
   if (insertError || !inserted) {
     throw new HttpError(`Reyting saqlanmadi: ${insertError?.message ?? "xato"}`, 500);
-  }
-
-  const snapshotRows = top.map((row) => ({
-    announcement_id: inserted.id,
-    place: row.place,
-    user_id: row.user_id,
-    display_name: row.display_name,
-    group_name: row.group,
-    points: row.points,
-    tasks_done: row.tasks,
-  }));
-  const { error: snapshotError } = await db.from("rating_snapshots").insert(snapshotRows);
-  if (snapshotError) {
-    await db.from("announcements").delete().eq("id", inserted.id);
-    throw new HttpError(`Reyting nusxasi saqlanmadi: ${snapshotError.message}`, 500);
   }
 
   const base = publicBase();
   const link = base ? `${base}/#/r/${token}` : token;
 
-  let sent = 0;
-  if (share) {
-    const chats = await chatList(db);
-    // Ustoz faqat o'z guruhiga; admin tanlangan guruhga yoki hammaga.
-    const targets = chats.filter((chat) => {
-      if (chat.active === false) return false;
-      if (actor.role === "teacher") return chat.chat_id === ownChatId(actor);
-      if (group?.chat_id != null) return chat.chat_id === group.chat_id;
-      return true;
-    });
-    const tg = botApi();
-    const text = `🏆 <b>${title}</b>\n\nNatijalar e'lon qilindi. To'liq reyting:\n${link}`;
-    for (const chat of targets) {
-      try {
-        await tg.sendMessage(chat.chat_id, text);
-        sent += 1;
-      } catch (error) {
-        console.error("reyting havolasi yuborilmadi", chat.chat_id, error);
-      }
-    }
-    if (sent > 0) {
-      await db.from("announcements").update({ announced_at: new Date().toISOString() }).eq("id", inserted.id);
-    }
-  }
-
-  await audit(db, "rating_publish", "announcements", String(inserted.id), {
+  await audit(db, "rating_schedule", "announcements", String(inserted.id), {
     group: groupName,
     period,
     share,
-    sent,
+    publish_at: publishAt,
   });
 
   return json(req, {
     ok: true,
+    scheduled: true,
     rating: {
       slug: inserted.public_token,
       title: inserted.title,
       period: inserted.period_kind,
       group_name: groupName,
-      published_at: inserted.published_at,
-      announced: sent > 0,
+      published_at: null,
+      publish_at: inserted.publish_at,
+      announced: false,
+      status: "scheduled",
       views: 0,
     },
     link,
-    sent,
+    sent: 0,
   });
 }
 
