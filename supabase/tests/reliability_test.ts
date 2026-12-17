@@ -236,7 +236,7 @@ Deno.test("qo'lyozma legibility qiymati saqlanadi (past ishonch baholanmaydi)", 
   Deno.env.delete("GROQ_API_KEY");
   resetAiBreakers();
   stubGemini(JSON.stringify({
-    transcript: "Bugun maktabga bordim [?]",
+    transcript: "Bugun maktabga bordim [unclear]",
     legibility: 0.2,
     unreadable_parts: ["oxirgi so'z"],
   }));
@@ -246,7 +246,7 @@ Deno.test("qo'lyozma legibility qiymati saqlanadi (past ishonch baholanmaydi)", 
       allowFallback: false,
     });
     assertEquals(result.legibility, 0.2);
-    assertStringIncludes(result.transcript, "[?]");
+    assertStringIncludes(result.transcript, "[unclear]");
   } finally {
     restore();
   }

@@ -681,6 +681,44 @@ select public._rls_eq_text(
   'Trigger guard: state+status birga yozilganda state saqlanadi'
 );
 
+-- j) ai_status: oxirgi N ta tekshiruv xato foizi va kill switch (3b).
+reset role;
+select public._rls_actor('22222222-2222-2222-2222-222222222222');
+insert into public.ai_checks (submission_id, task_id, user_id, group_id, status, provider, model, created_at) values
+  (930001, 920001, 900004, 910001, 'fail', 'gemini', 'test-model', now() + interval '1 second'),
+  (930001, 920001, 900004, 910001, 'fail', 'gemini', 'test-model', now() + interval '2 seconds'),
+  (930001, 920002, 900005, 910002, 'fail', 'gemini', 'test-model', now() + interval '3 seconds');
+select public._rls_eq_text(
+  (select status from public.ai_status),
+  'muammo bor',
+  'ai_status: oxirgi tekshiruvlarda 3 ta xato => muammo bor'
+);
+insert into public.ai_checks (status, provider, model, created_at)
+select 'ok', 'gemini', 'test-model', now() + ((3 + g) * interval '1 second')
+from generate_series(1, 10) g;
+select public._rls_eq_text(
+  (select status from public.ai_status),
+  'ishlayapti',
+  'ai_status: xato foizi 50% dan past => ishlayapti'
+);
+insert into public.bot_settings (key, value) values ('ai', '{"enabled": false}'::jsonb)
+on conflict (key) do update
+  set value = jsonb_set(coalesce(public.bot_settings.value, '{}'::jsonb), '{enabled}', 'false'::jsonb, true);
+select public._rls_eq_text(
+  (select status from public.ai_status),
+  'muammo bor',
+  'ai_status: kill switch o''chirilganda muammo bor'
+);
+-- Ustoz (authenticated) ai_status ni ko''radi, lekin error_logs/ai_usage/ai_checks ni ko''rmaydi.
+select public._rls_actor('22222222-2222-2222-2222-222222222222');
+set local role authenticated;
+select public._rls_eq((select count(*) from public.ai_status), 1, 'Teacher A: ai_status view still visible');
+select public._rls_eq((select count(*) from public.error_logs), 0, 'Teacher A: error_logs hidden after 3b');
+select public._rls_eq((select count(*) from public.ai_usage), 0, 'Teacher A: ai_usage hidden after 3b');
+select public._rls_eq((select count(*) from public.ai_checks), 0, 'Teacher A: ai_checks hidden after 3b');
+select public._rls_eq((select count(*) from public.bot_settings), 0, 'Teacher A: bot_settings hidden after 3b');
+reset role;
+
 -- ---------------------------------------------------------------------------
 -- CLEANUP: read the result into psql variables, then ROLLBACK everything.
 -- The transaction rollback removes all test rows, test users, helper

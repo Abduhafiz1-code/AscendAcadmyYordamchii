@@ -5,8 +5,11 @@ import {
   readHandwriting,
   transcribeAudio,
 } from "../ai.ts";
-import { aiConfig, fallbackAiEnabled } from "../env.ts";
+import { aiConfig, fallbackAiEnabled, groqConfig } from "../env.ts";
 import { type AppContext, notifyStaff } from "../context.ts";
+import { getAiRuntime, type AiRuntimeSettings } from "../logic/aiSettings.ts";
+import { notifyAiProblem } from "../logic/aiAlerts.ts";
+import { type AiTelemetryMeta, sanitizeLogText } from "../logic/aiTelemetry.ts";
 import { decideGrade } from "../logic/decide.ts";
 import {
   canResubmit,
@@ -24,7 +27,6 @@ import {
   isPlainTextMime,
   resolveMime,
 } from "../logic/mime.ts";
-import { reportCriticalError } from "../logic/alerts.ts";
 import { clampScore, pointsKindForTask } from "../logic/points.ts";
 import { fill, T, TASK_KIND_LABEL } from "../texts.ts";
 import {
@@ -85,6 +87,8 @@ interface PreparedOk {
   audioQuality?: number;
   isAudio?: boolean;
   imageCount?: number;
+  /** Transkripsiyada ishlatilgan haqiqiy AI urinishlari. */
+  transcribeAttempts?: number;
 }
 
 type Prepared = PreparedOk | { ok: false; reason: PreparedFailReason };
@@ -93,10 +97,17 @@ type Prepared = PreparedOk | { ok: false; reason: PreparedFailReason };
  * O'quvchi javobini AI uchun tayyorlaydi: matn, rasm, ovoz, video, PDF hammasi.
  * Qo'llab-quvvatlanmaydigan formatlar (zip, heic) ustozga yuboriladi.
  */
-async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promise<Prepared> {
+async function prepareAnswer(
+  ctx: AppContext,
+  content: ExtractedContent,
+  runtime?: AiRuntimeSettings,
+  meta?: AiTelemetryMeta,
+): Promise<Prepared> {
   let text = content.text;
   const media: { mimeType: string; base64: string }[] = [];
   const isAudio = content.contentType === "voice" || content.contentType === "audio";
+  let transcribeAttempts = 0;
+  const model = runtime?.model ?? ctx.settings.ai_model;
 
   // 5 soniyadan qisqa ovozda javob bo'lmaydi: AI chaqirilmaydi.
   if (isAudio && content.duration !== null && content.duration !== undefined) {
@@ -146,15 +157,23 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
     try {
       const transcript = await transcribeAudio({
         ...media[0],
-        settingsModel: ctx.settings.ai_model,
+        settingsModel: model,
         allowFallback: fallbackAiEnabled(ctx.settings.fallback_ai_enabled),
+        providers: runtime?.providers,
+        pricing: runtime?.pricing,
+        meta: { ...(meta ?? { purpose: "transcribe" }), purpose: "transcribe" },
       });
+      transcribeAttempts += transcript.attempts;
       audioQuality = transcript.audioQuality;
       text = `${text}${text ? "\n\n" : ""}Ovozdan olingan matn:\n${transcript.text}`;
     } catch (error) {
       // Transkripsiya xatosi topshiriqni yo'qotmasin; multimodal baholash davom etadi.
       transcriptionFailed = true;
-      console.error("ovoz transkripsiyasi bajarilmadi; audio bevosita baholanadi", error);
+      if (error instanceof AiError) transcribeAttempts += error.attempts;
+      console.error(
+        "ovoz transkripsiyasi bajarilmadi; audio bevosita baholanadi",
+        error instanceof AiError ? error.errorType : "xato",
+      );
     }
   }
 
@@ -166,6 +185,7 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
     audioQuality,
     isAudio,
     imageCount: media.filter((item) => item.mimeType.startsWith("image/")).length,
+    transcribeAttempts,
   };
 }
 
@@ -173,6 +193,7 @@ async function prepareAnswer(ctx: AppContext, content: ExtractedContent): Promis
 async function prepareStoredAnswer(
   ctx: AppContext,
   submission: SubmissionRow,
+  runtime?: AiRuntimeSettings,
 ): Promise<Prepared> {
   const fileIds = (submission.media_file_ids?.length
     ? submission.media_file_ids
@@ -193,7 +214,12 @@ async function prepareStoredAnswer(
     fileSize: null,
     mediaFileIds: fileIds,
   };
-  return await prepareAnswer(ctx, content);
+  return await prepareAnswer(ctx, content, runtime, {
+    purpose: "grade",
+    submissionId: submission.id,
+    taskId: submission.task_id,
+    userId: submission.user_id,
+  });
 }
 
 async function taskMedia(ctx: AppContext, task: TaskRow) {
@@ -511,7 +537,20 @@ async function enqueueAi(
   task: TaskRow,
   student: UserRow,
   reason: string,
+  options: { temporary?: boolean } = {},
 ): Promise<boolean> {
+  const safeReason = sanitizeLogText(reason, [], 200);
+  if (options.temporary) {
+    // Kill switch, kalit yo'q yoki breaker: urinish sanalmaydi, pending_ai kutadi.
+    await ctx.db.updateSubmission(submission.id, {
+      status: "pending_ai",
+      state: pendingStateFor(submission.state),
+      ai_retry_at: new Date(Date.now() + AI_RETRY_MINUTES[0] * 60_000).toISOString(),
+      ai_feedback: safeReason,
+    });
+    await sendToStudent(ctx, submission, fill(T.dmAiDelayed, { task: taskLabel(task) }));
+    return true;
+  }
   const attempts = Math.max(0, Number(submission.attempts ?? 0)) + 1;
   if (attempts >= MAX_AI_ATTEMPTS) return false;
   const delay = AI_RETRY_MINUTES[Math.min(attempts - 1, AI_RETRY_MINUTES.length - 1)];
@@ -520,10 +559,95 @@ async function enqueueAi(
     state: pendingStateFor(submission.state),
     attempts,
     ai_retry_at: new Date(Date.now() + delay * 60_000).toISOString(),
-    ai_feedback: reason.slice(0, 500),
+    ai_feedback: safeReason,
   });
-  await sendToStudent(ctx, submission, fill(T.dmAccepted, { task: taskLabel(task) }));
+  await sendToStudent(ctx, submission, fill(T.dmAiDelayed, { task: taskLabel(task) }));
   return true;
+}
+
+// ------------------------------------------------------------- AI limiti/urinish
+function dbSupports(ctx: AppContext, name: string): boolean {
+  return typeof (ctx.db as unknown as Record<string, unknown>)[name] === "function";
+}
+
+function modelOf(ctx: AppContext, runtime: AiRuntimeSettings): string | null {
+  return runtime.model ?? ctx.settings.ai_model;
+}
+
+/** Kamida bitta provayder kaliti bor va provayder tartibida ruxsat etilgan. */
+function providerReady(ctx: AppContext, runtime: AiRuntimeSettings): boolean {
+  const model = modelOf(ctx, runtime);
+  const gemini = Boolean(aiConfig(model));
+  const groq = fallbackAiEnabled(ctx.settings.fallback_ai_enabled) && Boolean(groqConfig());
+  const order = runtime.providers.length > 0 ? runtime.providers : ["gemini" as const, "groq" as const];
+  return order.some((provider) => provider === "gemini" ? gemini : groq);
+}
+
+function totalAiAttempts(submission: SubmissionRow): number {
+  return Math.max(0, Number(submission.ai_total_attempts ?? 0));
+}
+
+function attemptsExhausted(submission: SubmissionRow, runtime: AiRuntimeSettings): boolean {
+  return totalAiAttempts(submission) >= runtime.maxAttemptsPerSubmission;
+}
+
+async function addAiAttempts(
+  ctx: AppContext,
+  submission: SubmissionRow,
+  delta: number,
+): Promise<number> {
+  const safe = Math.max(0, Math.trunc(Number(delta) || 0));
+  if (safe === 0) return totalAiAttempts(submission);
+  const total = totalAiAttempts(submission) + safe;
+  submission.ai_total_attempts = total;
+  try {
+    await ctx.db.updateSubmission(submission.id, { ai_total_attempts: total });
+  } catch (error) {
+    console.error("AI urinishlari yozilmadi", error instanceof Error ? error.name : "xato");
+  }
+  return total;
+}
+
+/** Birinchi AI urinishida kunlik limitni atomik oladi; keyingi urinishlar qayta yemaydi. */
+async function chargeAiLimit(
+  ctx: AppContext,
+  submission: SubmissionRow,
+  runtime: AiRuntimeSettings,
+): Promise<"charged" | "already" | "limit" | "error"> {
+  if (submission.ai_limit_charged) return "already";
+  if (!dbSupports(ctx, "consumeAiDailyLimit")) return "already";
+  try {
+    const day = await ctx.db.consumeAiDailyLimit(submission.user_id, runtime.dailyLimitPerStudent);
+    if (!day) return "limit";
+    await ctx.db.updateSubmission(submission.id, {
+      ai_limit_charged: true,
+      ai_limit_day: day,
+    });
+    submission.ai_limit_charged = true;
+    submission.ai_limit_day = day;
+    return "charged";
+  } catch (error) {
+    console.error("AI kunlik limiti tekshirilmadi", error instanceof Error ? error.name : "xato");
+    return "error";
+  }
+}
+
+/** Baho qaytmasa hisoblangan limitni qaytaradi. */
+async function refundAiLimit(ctx: AppContext, submission: SubmissionRow): Promise<void> {
+  if (!submission.ai_limit_charged) return;
+  if (!dbSupports(ctx, "refundAiDailyLimit")) {
+    submission.ai_limit_charged = false;
+    submission.ai_limit_day = null;
+    return;
+  }
+  try {
+    await ctx.db.refundAiDailyLimit(submission.user_id, submission.ai_limit_day ?? null);
+    await ctx.db.updateSubmission(submission.id, { ai_limit_charged: false, ai_limit_day: null });
+    submission.ai_limit_charged = false;
+    submission.ai_limit_day = null;
+  } catch (error) {
+    console.error("AI limiti qaytarilmadi", error instanceof Error ? error.name : "xato");
+  }
 }
 
 export interface SubmissionOptions {
@@ -549,17 +673,135 @@ export async function gradeAndDeliver(
   let answerText = prepared.text;
   let transcript: string | null = null;
 
+  const runtime = await getAiRuntime(ctx.db, ctx.settings);
+  if (!runtime.enabled || !providerReady(ctx, runtime)) {
+    await enqueueAi(
+      ctx,
+      submission,
+      task,
+      student,
+      !runtime.enabled ? "AI o'chirilgan (kill switch)" : "AI provayderi sozlanmagan",
+      { temporary: true },
+    );
+    return;
+  }
+  if (attemptsExhausted(submission, runtime)) {
+    await markManual(ctx, submission, task, student, "AI urinishlar chegarasi tugadi");
+    return;
+  }
+  const charge = await chargeAiLimit(ctx, submission, runtime);
+  if (charge === "limit") {
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      "Kunlik AI limiti tugadi — ustoz tekshiradi",
+      null,
+      fill(T.aiLimitStudent, { task: taskLabel(task) }),
+    );
+    return;
+  }
+  if (charge === "error") {
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      "AI limitini tekshirib bo'lmadi — ustoz tekshiradi",
+    );
+    return;
+  }
+  const metaBase: AiTelemetryMeta = {
+    purpose: "grade",
+    submissionId: submission.id,
+    taskId: task.id,
+    userId: student.id,
+  };
+  if ((prepared.transcribeAttempts ?? 0) > 0) {
+    await addAiAttempts(ctx, submission, prepared.transcribeAttempts ?? 0);
+  }
+  const handleAiFailure = async (error: unknown): Promise<void> => {
+    const aiError = error instanceof AiError
+      ? error
+      : new AiError(error instanceof Error ? error.name : "xato");
+    const temporary = aiError.unavailable || aiError.attempts === 0;
+    if (aiError.attempts > 0) await addAiAttempts(ctx, submission, aiError.attempts);
+    await refundAiLimit(ctx, submission);
+    if (temporary) {
+      // Haqiqiy chaqiruv bo'lmadi: urinish sanalmaydi, pending_ai kutadi.
+      await enqueueAi(ctx, submission, task, student, aiError.reason, { temporary: true });
+      return;
+    }
+    console.error("AI baholashda xato", aiError.errorType, aiError.provider ?? "-");
+    await notifyAiProblem({
+      db: ctx.db,
+      settings: ctx.settings,
+      info: {
+        errorType: aiError.errorType,
+        provider: aiError.provider ?? null,
+        httpStatus: aiError.httpStatus ?? null,
+        submissionId: submission.id,
+      },
+    }).catch(() => undefined);
+    if (attemptsExhausted(submission, runtime)) {
+      await markManual(
+        ctx,
+        submission,
+        task,
+        student,
+        `AI urinishlar chegarasi tugadi (${aiError.errorType})`,
+      );
+      return;
+    }
+    if (aiError.allFailed && await enqueueAi(ctx, submission, task, student, aiError.reason)) return;
+    await markManual(
+      ctx,
+      submission,
+      task,
+      student,
+      `AI javob bera olmadi (${aiError.errorType})`,
+    );
+  };
+
   // 4.3) Qo'lyozma: avval faqat o'qish, keyin baholash. O'qilmagan rasm baholanmaydi.
   if ((prepared.imageCount ?? 0) > 0 && prepared.media.length > 0) {
+    if (attemptsExhausted(submission, runtime)) {
+      await refundAiLimit(ctx, submission);
+      await markManual(ctx, submission, task, student, "AI urinishlar chegarasi tugadi");
+      return;
+    }
     try {
       const read = await readHandwriting({
         media: prepared.media,
         text: prepared.text,
-        settingsModel: ctx.settings.ai_model,
+        settingsModel: modelOf(ctx, runtime),
         allowFallback: fallbackAiEnabled(ctx.settings.fallback_ai_enabled),
+        providers: runtime.providers,
+        pricing: runtime.pricing,
+        meta: { ...metaBase, purpose: "read" },
       });
+      await addAiAttempts(ctx, submission, read.attempts);
       transcript = read.transcript || null;
       if (transcript) answerText = `${answerText}\n\nRasmdan o'qilgan matn:\n${transcript}`;
+      await ctx.db.updateSubmission(submission.id, {
+        transcript: transcript?.slice(0, 6000) ?? null,
+      });
+      const hasUnclear = Boolean(
+        (read.transcript && /\[unclear\]/i.test(read.transcript)) ||
+          read.unreadableParts.length > 0,
+      );
+      if (hasUnclear) {
+        // O'qilmagan qism bo'lsa AI taxmin qilmaydi — javob ustozga yuboriladi.
+        await markManual(
+          ctx,
+          submission,
+          task,
+          student,
+          "Rasmda o'qilmagan qism bor ([unclear]) — ustoz tekshirsin",
+        );
+        return;
+      }
       const legibility = read.legibility;
       if (legibility < minLegibility(ctx)) {
         await askResubmit(
@@ -572,19 +814,12 @@ export async function gradeAndDeliver(
         );
         return;
       }
-      await ctx.db.updateSubmission(submission.id, {
-        transcript: transcript?.slice(0, 6000) ?? null,
-      });
     } catch (error) {
-      const reason = error instanceof AiError ? error.reason : String(error);
-      console.error("qo'lyozma o'qilmadi", reason);
-      await markManual(
-        ctx,
-        submission,
-        task,
-        student,
-        `Rasmni o'qishda xato: ${reason.slice(0, 160)}`,
+      console.error(
+        "qo'lyozma o'qilmadi",
+        error instanceof AiError ? error.errorType : "xato",
       );
+      await handleAiFailure(error);
       return;
     }
   }
@@ -614,6 +849,11 @@ export async function gradeAndDeliver(
     ? prepared.media.find((item) => item.mimeType.startsWith("audio/")) ?? null
     : null;
 
+  if (attemptsExhausted(submission, runtime)) {
+    await refundAiLimit(ctx, submission);
+    await markManual(ctx, submission, task, student, "AI urinishlar chegarasi tugadi");
+    return;
+  }
   let result: GradeResult;
   try {
     result = await gradeSubmission({
@@ -624,33 +864,17 @@ export async function gradeAndDeliver(
       audio: audioPart,
       taskMedia: await taskMedia(ctx, task),
       track: await trackOf(ctx, task),
-      settingsModel: ctx.settings.ai_model,
+      settingsModel: modelOf(ctx, runtime),
       allowFallback: fallbackAiEnabled(ctx.settings.fallback_ai_enabled),
+      providers: runtime.providers,
+      pricing: runtime.pricing,
+      meta: metaBase,
     });
   } catch (error) {
-    const detail = error instanceof AiError
-      ? error.reason
-      : error instanceof Error
-      ? error.message
-      : String(error);
-    console.error("AI baholashda xato", detail);
-    if (error instanceof AiError && error.allFailed) {
-      await reportCriticalError(error, `AI baholash (topshiriq #${submission.id})`, {
-        chatId: submission.chat_id ?? undefined,
-        userId: Number(student.tg_id),
-        extra: `submission=${submission.id}`,
-      });
-      if (await enqueueAi(ctx, submission, task, student, detail)) return;
-    }
-    await markManual(
-      ctx,
-      submission,
-      task,
-      student,
-      `AI javob bera olmadi: ${detail.slice(0, 200)}`,
-    );
+    await handleAiFailure(error);
     return;
   }
+  await addAiAttempts(ctx, submission, result.attempts);
 
   // Vazifaga aloqasiz javob (boshqa rasm yoki matn) baholanmaydi: ball berilmaydi,
   // o'quvchi topshiriq bo'yicha qayta yuborishga chaqiriladi.
@@ -756,6 +980,20 @@ export async function gradeAndDeliver(
       score: fmtPoints(decision.points),
       feedback: esc(result.feedback),
     });
+  }
+  // Format: xato, to'g'ri variant, qisqa sabab (o'quvchiga o'zbekcha).
+  if (result.errors.length > 0) {
+    text += `\n\n${
+      fill(T.dmErrors, { list: result.errors.map((item) => `• ${esc(item)}`).join("\n") })
+    }`;
+  }
+  if (result.correctAnswer) {
+    text += `\n\n${
+      fill(T.dmCorrectAnswer, { answer: esc(truncate(result.correctAnswer, 500)) })
+    }`;
+  }
+  if (result.reason) {
+    text += `\n\n${fill(T.dmReason, { reason: esc(result.reason) })}`;
   }
   // Talaffuz haqida izoh faqat audioni eshitgan modeldan; zaxira rejimda aniq aytiladi.
   if (result.provider === "groq" && (prepared.isAudio || transcript)) {
@@ -885,13 +1123,25 @@ export async function handleSubmission(
     return;
   }
 
-  const config = aiConfig(ctx.settings.ai_model);
-  if (!config && !fallbackAiEnabled(ctx.settings.fallback_ai_enabled)) {
-    await markManual(ctx, submission, task, student, "AI sozlanmagan (AI_API_KEY yo'q)");
+  const runtime = await getAiRuntime(ctx.db, ctx.settings);
+  if (!runtime.enabled || !providerReady(ctx, runtime)) {
+    await enqueueAi(
+      ctx,
+      submission,
+      task,
+      student,
+      !runtime.enabled ? "AI o'chirilgan (kill switch)" : "AI provayderi sozlanmagan",
+      { temporary: true },
+    );
     return;
   }
 
-  const prepared = await prepareAnswer(ctx, content);
+  const prepared = await prepareAnswer(ctx, content, runtime, {
+    purpose: "grade",
+    submissionId: submission.id,
+    taskId: task.id,
+    userId: student.id,
+  });
   if (!prepared.ok) {
     if (prepared.reason === "too_large") {
       await dmStudent(ctx, student, T.dmFileTooLarge, { nudgeIn });
@@ -1030,7 +1280,19 @@ export async function regradeStored(
   const task = await ctx.db.taskById(submission.task_id);
   const student = await ctx.db.userById(submission.user_id);
   if (!task || !student) return;
-  const prepared = await prepareStoredAnswer(ctx, submission);
+  const runtime = await getAiRuntime(ctx.db, ctx.settings);
+  if (!runtime.enabled || !providerReady(ctx, runtime)) {
+    await enqueueAi(
+      ctx,
+      submission,
+      task,
+      student,
+      !runtime.enabled ? "AI o'chirilgan (kill switch)" : "AI provayderi sozlanmagan",
+      { temporary: true },
+    );
+    return;
+  }
+  const prepared = await prepareStoredAnswer(ctx, submission, runtime);
   if (!prepared.ok) {
     await markManual(
       ctx,

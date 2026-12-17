@@ -1,6 +1,7 @@
 import { AiError, verifyJointStudy } from "../ai.ts";
 import { type AppContext, clearState, notifyStaff, reply, setState } from "../context.ts";
 import { fallbackAiEnabled } from "../env.ts";
+import { getAiRuntime } from "../logic/aiSettings.ts";
 import { esc, fmtDateTime, fmtPoints, truncate } from "../logic/format.ts";
 import {
   formatDuration,
@@ -211,17 +212,21 @@ export async function handleJointStudyMessage(ctx: AppContext, user: UserRow): P
     return;
   }
 
+  const runtime = await getAiRuntime(ctx.db, ctx.settings);
   let read: JointReadResult | null = null;
   let aiError: string | null = null;
-  if (!ctx.settings.ai_enabled) {
+  if (!runtime.enabled) {
     aiError = "AI o'chirilgan";
   } else {
     try {
       read = await verifyJointStudy({
         media,
         caption: content.caption,
-        settingsModel: ctx.settings.ai_model,
+        settingsModel: runtime.model ?? ctx.settings.ai_model,
         allowFallback: fallbackAiEnabled(ctx.settings.fallback_ai_enabled),
+        providers: runtime.providers,
+        pricing: runtime.pricing,
+        meta: { purpose: "joint", userId: user.id },
       });
     } catch (error) {
       aiError = error instanceof AiError ? error.reason : String(error);

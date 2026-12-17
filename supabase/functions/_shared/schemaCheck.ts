@@ -126,6 +126,9 @@ export const REQUIRED_SCHEMA: Record<string, string[]> = {
     "ai_provider",
     "attempts",
     "ai_retry_at",
+    "ai_limit_charged",
+    "ai_limit_day",
+    "ai_total_attempts",
   ],
   point_events: [
     "id",
@@ -189,6 +192,19 @@ export const REQUIRED_SCHEMA: Record<string, string[]> = {
   ],
   bot_settings: ["key", "value", "updated_by", "updated_at"],
   ai_daily_usage: ["user_id", "day", "count", "updated_at"],
+  ai_checks: [
+    "id",
+    "submission_id",
+    "status",
+    "model",
+    "provider",
+    "latency_ms",
+    "tokens_in",
+    "tokens_out",
+    "cost_usd",
+    "confidence",
+    "created_at",
+  ],
 };
 
 export interface MissingTable {

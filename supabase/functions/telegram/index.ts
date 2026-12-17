@@ -10,14 +10,24 @@ import {
 } from "../_shared/logic/alerts.ts";
 import { background, jsonResponse } from "../_shared/runtime.ts";
 import { botApi } from "../_shared/telegram.ts";
+import { setAiTelemetrySink } from "../_shared/logic/aiTelemetry.ts";
 import { handleCallback } from "../_shared/handlers/callbacks.ts";
 import { handleGroup } from "../_shared/handlers/group.ts";
 import { handlePrivate } from "../_shared/handlers/private.ts";
 import { handleSystemUpdate } from "../_shared/handlers/system.ts";
 import type { TgUpdate } from "../_shared/types.ts";
 
+function wireAiTelemetry(database: ReturnType<typeof db>): void {
+  setAiTelemetrySink({
+    insertAiCheck: (record) => database.insertAiCheck(record as unknown as Record<string, unknown>),
+    insertAiUsage: (record) => database.insertAiUsage(record as unknown as Record<string, unknown>),
+    insertErrorLog: (record) => database.insertErrorLog(record as unknown as Record<string, unknown>),
+  });
+}
+
 async function handleUpdate(update: TgUpdate): Promise<void> {
   const database = db();
+  wireAiTelemetry(database);
   const tg = botApi();
   if (update.message?.new_chat_members) {
     for (const member of update.message.new_chat_members) {

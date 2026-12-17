@@ -299,6 +299,103 @@ select public._smoke_eq(
 );
 
 -- ===========================================================================
+-- B3) AI QATLAMI: atomik kunlik limit, qaytarish, kun almashishi, signal.
+-- ===========================================================================
+-- Limit = 2. Tashkent 2026-12-17 23:59 (UTC 18:59) hali 17-dekabr.
+select public._smoke_eq(
+  public.ai_daily_consume((select id from public.users where tg_id = 9900001), 2, '2026-12-17 18:59:00+00')::text,
+  '2026-12-17',
+  'ai_daily_consume: 1-chaqiruv o''tadi (Tashkent 23:59 -> 17-dekabr)'
+);
+select public._smoke_eq(
+  public.ai_daily_consume((select id from public.users where tg_id = 9900001), 2, '2026-12-17 18:59:30+00')::text,
+  '2026-12-17',
+  'ai_daily_consume: N-chi chaqiruv o''tadi'
+);
+select public._smoke_eq(
+  coalesce(public.ai_daily_consume((select id from public.users where tg_id = 9900001), 2, '2026-12-17 18:59:45+00')::text, 'NULL'),
+  'NULL',
+  'ai_daily_consume: N+1-chi chaqiruv rad etiladi'
+);
+select public._smoke_eq(
+  (select count::text from public.ai_daily_usage
+   where user_id = (select id from public.users where tg_id = 9900001) and day = '2026-12-17'),
+  '2',
+  'ai_daily_usage: rad etilgan chaqiruv count ni oshirmadi'
+);
+-- Kun almashishi: UTC 19:00 = Asia/Tashkent 2026-12-18 00:00.
+select public._smoke_eq(
+  public.ai_daily_consume((select id from public.users where tg_id = 9900001), 2, '2026-12-17 19:00:00+00')::text,
+  '2026-12-18',
+  'ai_daily_consume: Asia/Tashkent yarim tunida yangi kun'
+);
+select public._smoke_eq(
+  (select count::text from public.ai_daily_usage
+   where user_id = (select id from public.users where tg_id = 9900001) and day = '2026-12-18'),
+  '1',
+  'ai_daily_usage: yangi kun alohida hisoblanadi (count = 1)'
+);
+select public._smoke_eq(
+  (select count::text from public.ai_daily_usage
+   where user_id = (select id from public.users where tg_id = 9900001) and day = '2026-12-17'),
+  '2',
+  'ai_daily_usage: eski kun o''zgarmadi'
+);
+-- Limit <= 0 rad etiladi.
+select public._smoke_eq(
+  coalesce(public.ai_daily_consume((select id from public.users where tg_id = 9900001), 0, now())::text, 'NULL'),
+  'NULL',
+  'ai_daily_consume: limit 0 rad etiladi'
+);
+-- Qaytarish.
+select public._smoke_eq(
+  public.ai_daily_refund((select id from public.users where tg_id = 9900001), '2026-12-17')::text,
+  'true',
+  'ai_daily_refund: true qaytaradi'
+);
+select public._smoke_eq(
+  (select count::text from public.ai_daily_usage
+   where user_id = (select id from public.users where tg_id = 9900001) and day = '2026-12-17'),
+  '1',
+  'ai_daily_refund: count 1 ga tushdi'
+);
+select public._smoke_eq(
+  public.ai_daily_consume((select id from public.users where tg_id = 9900001), 2, '2026-12-17 18:59:50+00')::text,
+  '2026-12-17',
+  'ai_daily_consume: qaytarilgandan keyin o''rin bo''shadi'
+);
+select public.ai_daily_refund((select id from public.users where tg_id = 9900001), '2026-12-17');
+select public.ai_daily_refund((select id from public.users where tg_id = 9900001), '2026-12-17');
+select public._smoke_eq(
+  (select count::text from public.ai_daily_usage
+   where user_id = (select id from public.users where tg_id = 9900001) and day = '2026-12-17'),
+  '0',
+  'ai_daily_refund: count 0 dan pastga tushmaydi'
+);
+select public._smoke_eq(
+  public.ai_daily_refund((select id from public.users where tg_id = 9900001), '2026-12-17')::text,
+  'false',
+  'ai_daily_refund: 0 da qaytarish false'
+);
+
+-- Admin signali: atomik compare-and-set (30 daqiqa).
+select public._smoke_eq(
+  public.ai_alert_claim('smoke', interval '30 minutes')::text,
+  'true',
+  'ai_alert_claim: birinchi chaqiruv true'
+);
+select public._smoke_eq(
+  public.ai_alert_claim('smoke', interval '30 minutes')::text,
+  'false',
+  'ai_alert_claim: 30 daqiqa ichida ikkinchi chaqiruv false'
+);
+select public._smoke_eq(
+  public.ai_alert_claim('smoke', interval '0 minutes')::text,
+  'true',
+  'ai_alert_claim: oraliq o''tgach yana true'
+);
+
+-- ===========================================================================
 -- C) HUQUQ: anon bu funksiyalarni chaqira olmaydi.
 -- ===========================================================================
 do $$
@@ -331,6 +428,103 @@ begin
     raise exception 'SMOKE TEST FAILED: anon apply_daily_penalties chaqira oldi';
   end if;
   raise notice 'OK: anon apply_daily_penalties chaqira olmaydi';
+end $$;
+
+-- ai_daily_consume / ai_daily_refund / ai_alert_claim: anon va authenticated chaqira olmaydi.
+do $$
+declare
+  v_blocked boolean := false;
+begin
+  set local role anon;
+  begin
+    perform public.ai_daily_consume(9900001, 1);
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: anon ai_daily_consume chaqira oldi';
+  end if;
+  raise notice 'OK: anon ai_daily_consume chaqira olmaydi';
+end $$;
+
+do $$
+declare
+  v_blocked boolean := false;
+begin
+  set local role anon;
+  begin
+    perform public.ai_daily_refund(9900001, '2026-12-17');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: anon ai_daily_refund chaqira oldi';
+  end if;
+  raise notice 'OK: anon ai_daily_refund chaqira olmaydi';
+end $$;
+
+do $$
+declare
+  v_blocked boolean := false;
+begin
+  set local role anon;
+  begin
+    perform public.ai_alert_claim('smoke_anon', interval '30 minutes');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: anon ai_alert_claim chaqira oldi';
+  end if;
+  raise notice 'OK: anon ai_alert_claim chaqira olmaydi';
+end $$;
+
+do $$
+declare
+  v_blocked boolean := false;
+begin
+  set local role authenticated;
+  begin
+    perform public.ai_daily_consume(9900001, 1);
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: authenticated ai_daily_consume chaqira oldi';
+  end if;
+  raise notice 'OK: authenticated ai_daily_consume chaqira olmaydi';
+end $$;
+
+do $$
+declare
+  v_blocked boolean := false;
+begin
+  set local role authenticated;
+  begin
+    perform public.ai_daily_refund(9900001, '2026-12-17');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: authenticated ai_daily_refund chaqira oldi';
+  end if;
+  raise notice 'OK: authenticated ai_daily_refund chaqira olmaydi';
+end $$;
+
+do $$
+declare
+  v_blocked boolean := false;
+begin
+  set local role authenticated;
+  begin
+    perform public.ai_alert_claim('smoke_auth', interval '30 minutes');
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SMOKE TEST FAILED: authenticated ai_alert_claim chaqira oldi';
+  end if;
+  raise notice 'OK: authenticated ai_alert_claim chaqira olmaydi';
 end $$;
 
 reset role;

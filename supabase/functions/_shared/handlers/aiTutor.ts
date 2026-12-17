@@ -1,6 +1,7 @@
 import { answerQuestion as askAi, AiError } from "../ai.ts";
 import { aiConfig } from "../env.ts";
 import { bumpAiCounter, freshCounters, reply, type AppContext } from "../context.ts";
+import { getAiRuntime } from "../logic/aiSettings.ts";
 import { esc } from "../logic/format.ts";
 import { fill, T } from "../texts.ts";
 import type { UserRow } from "../types.ts";
@@ -12,7 +13,11 @@ export async function answerQuestion(ctx: AppContext, rawQuestion: string): Prom
     await reply(ctx, T.askQuestion);
     return;
   }
-  if (!ctx.settings.ai_enabled || !aiConfig(ctx.settings.ai_model)) {
+  // AI repetitor o'z limitida (users.ai_count / ai_tutor_per_day) qoladi.
+  // Topshiriq tekshiruvi limiti (bot_settings.ai.daily_limit_per_student) bunga ta'sir qilmaydi.
+  const runtime = await getAiRuntime(ctx.db, ctx.settings);
+  const model = runtime.model ?? ctx.settings.ai_model;
+  if (!runtime.enabled || !aiConfig(model)) {
     await reply(ctx, T.aiOff);
     return;
   }
@@ -38,7 +43,13 @@ export async function answerQuestion(ctx: AppContext, rawQuestion: string): Prom
     const answer = await askAi({
       question,
       studentName: ctx.user?.full_name ?? "O'quvchi",
-      settingsModel: ctx.settings.ai_model,
+      settingsModel: model,
+      providers: runtime.providers,
+      pricing: runtime.pricing,
+      meta: {
+        purpose: "tutor",
+        userId: ctx.user?.id ?? null,
+      },
     });
     await ctx.tg.editMessage(ctx.chatId, placeholder, esc(answer));
     // Kunlik limit faqat muvaffaqiyatli javobdan keyin sanaladi — xato javob kvotani yeb qo'ymaydi.

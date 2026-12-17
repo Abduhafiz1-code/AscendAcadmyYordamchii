@@ -1,5 +1,6 @@
 import { AiError, generateDailyTask } from "../ai.ts";
 import { aiConfig } from "../env.ts";
+import { getAiRuntime } from "../logic/aiSettings.ts";
 import {
   type AppContext,
   bumpBotTaskCounter,
@@ -53,11 +54,13 @@ export async function sendDailyTask(ctx: AppContext, user: UserRow): Promise<voi
     );
     return;
   }
-  if (!ctx.settings.ai_enabled) {
+  const runtime = await getAiRuntime(ctx.db, ctx.settings);
+  const model = runtime.model ?? ctx.settings.ai_model;
+  if (!runtime.enabled) {
     await reply(ctx, T.aiOff);
     return;
   }
-  if (!aiConfig(ctx.settings.ai_model)) {
+  if (!aiConfig(model)) {
     await reply(ctx, T.dailyNoAi);
     return;
   }
@@ -73,7 +76,13 @@ export async function sendDailyTask(ctx: AppContext, user: UserRow): Promise<voi
     generated = await generateDailyTask({
       recentPrompts: await ctx.db.recentPrompts(6),
       studentName: user.full_name ?? "O'quvchi",
-      settingsModel: ctx.settings.ai_model,
+      settingsModel: model,
+      providers: runtime.providers,
+      pricing: runtime.pricing,
+      meta: {
+        purpose: "daily_task",
+        userId: user.id,
+      },
     });
   } catch (error) {
     console.error("kunlik vazifa yaratilmadi", error instanceof AiError ? error.reason : error);

@@ -81,6 +81,9 @@ export type SubmissionPatch = Partial<
     | "transcript"
     | "attempts"
     | "ai_retry_at"
+    | "ai_limit_charged"
+    | "ai_limit_day"
+    | "ai_total_attempts"
     | "final_score"
     | "reviewed_by"
     | "reviewed_at"
@@ -229,6 +232,75 @@ export class Db {
       .update({ ...patch, updated_at: new Date().toISOString() })
       .eq("id", true);
     if (error) throw new Error(`app_settings update: ${error.message}`);
+  }
+
+  // ------------------------------------------------------------ bot_settings / AI
+  /** Bir necha bot_settings kalitini o'qish: key -> value. */
+  async getBotSettings(
+    keys: string[],
+  ): Promise<Record<string, Record<string, unknown> | null>> {
+    const { data, error } = await this.client.from("bot_settings")
+      .select("key, value").in("key", keys);
+    if (error) throw new Error(`bot_settings: ${error.message}`);
+    const result: Record<string, Record<string, unknown> | null> = {};
+    for (const row of (data ?? []) as { key: string; value: Record<string, unknown> | null }[]) {
+      result[row.key] = row.value ?? null;
+    }
+    return result;
+  }
+
+  /** Kunlik AI limiti: atomik oshirish. Limit olingan kunni qaytaradi, aks holda null. */
+  async consumeAiDailyLimit(userId: number, limit: number): Promise<string | null> {
+    const { data, error } = await this.client.rpc("ai_daily_consume", {
+      p_user_id: userId,
+      p_limit: limit,
+    });
+    if (error) throw new Error(`ai_daily_consume: ${error.message}`);
+    return data ? String(data) : null;
+  }
+
+  /** Kunlik AI limitini qaytarish (AI xato berib baho qaytmasa). */
+  async refundAiDailyLimit(userId: number, day: string | null): Promise<boolean> {
+    const { data, error } = await this.client.rpc("ai_daily_refund", {
+      p_user_id: userId,
+      p_day: day,
+    });
+    if (error) throw new Error(`ai_daily_refund: ${error.message}`);
+    return Boolean(data);
+  }
+
+  /** Admin signali uchun atomik compare-and-set (kamida `minutes` daqiqa oraliq). */
+  async claimAiAlert(key: string, minutes: number): Promise<boolean> {
+    const { data, error } = await this.client.rpc("ai_alert_claim", {
+      p_key: key,
+      p_min_interval: `${Math.max(1, Math.trunc(minutes))} minutes`,
+    });
+    if (error) throw new Error(`ai_alert_claim: ${error.message}`);
+    return Boolean(data);
+  }
+
+  /** AI holati ko'rinishi (oddiy 2 ustun) — admin/ustoz uchun. */
+  async aiStatus(): Promise<{ status: string; last_checked_at: string | null } | null> {
+    const { data, error } = await this.client.from("ai_status")
+      .select("status, last_checked_at").maybeSingle();
+    if (error) throw new Error(`ai_status: ${error.message}`);
+    return (data as { status: string; last_checked_at: string | null } | null) ?? null;
+  }
+
+  // --------------------------------------------------------------- AI telemetriya
+  async insertAiCheck(record: Record<string, unknown>): Promise<void> {
+    const { error } = await this.client.from("ai_checks").insert(record);
+    if (error) throw new Error(error.message);
+  }
+
+  async insertAiUsage(record: Record<string, unknown>): Promise<void> {
+    const { error } = await this.client.from("ai_usage").insert(record);
+    if (error) throw new Error(error.message);
+  }
+
+  async insertErrorLog(record: Record<string, unknown>): Promise<void> {
+    const { error } = await this.client.from("error_logs").insert(record);
+    if (error) throw new Error(error.message);
   }
 
   // ------------------------------------------------------------------- guruhlar
@@ -1372,6 +1444,22 @@ export class Db {
         .order("ai_retry_at", { ascending: true }).limit(limit),
       "pending ai submissions",
     ) as SubmissionRow[];
+  }
+
+  /**
+   * Navbatdagi bitta javobni atomik "ushlash": shartli update (status = pending_ai
+   * va ai_retry_at <= now). Ikki worker bir vaqtda bir javobni olmaydi.
+   * Muvaffaqiyatli bo'lsa yangilangan qatorni, aks holda null qaytaradi.
+   */
+  async claimPendingAiSubmission(id: number, now: Date): Promise<SubmissionRow | null> {
+    const lease = new Date(now.getTime() + 5 * 60_000).toISOString();
+    const { data, error } = await this.client.from("submissions")
+      .update({ ai_retry_at: lease })
+      .eq("id", id).eq("status", "pending_ai").lte("ai_retry_at", now.toISOString())
+      .select("*");
+    if (error) throw new Error(`claim pending ai: ${error.message}`);
+    const rows = (data ?? []) as SubmissionRow[];
+    return rows[0] ?? null;
   }
 
   async cleanup(olderThan: Date): Promise<void> {

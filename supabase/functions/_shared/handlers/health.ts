@@ -5,6 +5,7 @@
  */
 import { pingProviders } from "../ai.ts";
 import { type AppContext, reply } from "../context.ts";
+import { getAiRuntime } from "../logic/aiSettings.ts";
 import { secretStatus } from "../env.ts";
 import { esc, fmtDateTime } from "../logic/format.ts";
 import { checkSchema, schemaMessage } from "../schemaCheck.ts";
@@ -70,7 +71,8 @@ export async function renderHealth(ctx: AppContext): Promise<string> {
 
   // 4) AI provayderlar: kalit + model nomi (generatsiyasiz tekshiruv).
   try {
-    const pings = await pingProviders(ctx.settings.ai_model);
+    const runtime = await getAiRuntime(ctx.db, ctx.settings);
+    const pings = await pingProviders(runtime.model ?? ctx.settings.ai_model);
     lines.push("", fill(T.healthAi, {
       list: pings
         .map((ping) =>
@@ -118,10 +120,40 @@ export async function renderHealth(ctx: AppContext): Promise<string> {
   return lines.join("\n");
 }
 
-/** /health — faqat admin uchun. */
+/** Ustoz uchun oddiy sog'liq ko'rinishi: texnik tafsilot va kalitlar yo'q. */
+async function renderTeacherHealth(ctx: AppContext): Promise<string> {
+  const lines: string[] = [T.healthTitle, ""];
+  try {
+    const missing = await checkSchema(ctx.db.client, { force: true });
+    lines.push(
+      missing.length === 0 ? T.healthSchemaOk : "⚠️ Sozlamalarni tekshirish kerak.",
+    );
+  } catch {
+    lines.push("⚠️ Sozlamalarni tekshirish kerak.");
+  }
+  let aiLine = "🤖 AI holati: aniqlanmadi";
+  try {
+    const row = typeof ctx.db.aiStatus === "function" ? await ctx.db.aiStatus() : null;
+    if (row) {
+      aiLine = `🤖 AI holati: <b>${esc(row.status)}</b>` +
+        (row.last_checked_at ? ` · ${esc(fmtDateTime(row.last_checked_at, ctx.settings.tz))}` : "");
+    }
+  } catch {
+    // Oddiy ko'rinish: texnik xato tafsiloti ko'rsatilmaydi.
+  }
+  lines.push("", aiLine);
+  lines.push("", T.healthHint);
+  return lines.join("\n");
+}
+
+/** /health — admin to'liq, ustoz oddiy ko'rinishni oladi. */
 export async function sendHealth(ctx: AppContext): Promise<void> {
   if (!ctx.isAdmin && !ctx.isTeacher) {
     await reply(ctx, T.onlyAdmin);
+    return;
+  }
+  if (!ctx.isAdmin) {
+    await reply(ctx, await renderTeacherHealth(ctx));
     return;
   }
   await reply(ctx, await renderHealth(ctx));

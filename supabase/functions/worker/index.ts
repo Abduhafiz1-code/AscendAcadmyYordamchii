@@ -16,6 +16,7 @@ import { esc, fmtDate, fmtPoints, truncate } from "../_shared/logic/format.ts";
 import { jsonResponse } from "../_shared/runtime.ts";
 import { botApi } from "../_shared/telegram.ts";
 import { processAiQueue } from "../_shared/logic/aiQueue.ts";
+import { setAiTelemetrySink } from "../_shared/logic/aiTelemetry.ts";
 import { fill, T } from "../_shared/texts.ts";
 import type { SettingsRow, TaskRow, UserRow } from "../_shared/types.ts";
 
@@ -354,6 +355,11 @@ async function weekly(settings: SettingsRow): Promise<Record<string, number>> {
 // --------------------------------------------------------------------------- run
 export async function runAction(action: Action): Promise<Record<string, unknown>> {
   const database = db();
+  setAiTelemetrySink({
+    insertAiCheck: (record) => database.insertAiCheck(record as unknown as Record<string, unknown>),
+    insertAiUsage: (record) => database.insertAiUsage(record as unknown as Record<string, unknown>),
+    insertErrorLog: (record) => database.insertErrorLog(record as unknown as Record<string, unknown>),
+  });
   const settings = await database.getSettings();
   const result: Record<string, unknown> = { action };
   if (action === "tick" || action === "all") result.tick = await tick(settings);

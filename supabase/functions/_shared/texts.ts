@@ -434,6 +434,17 @@ export const T = {
     "📬 <b>Topshirig'ingiz natijasi</b>\n📝 {{task}}\n\n❌ <b>Bajarilmagan.</b> Ball qo'shilmadi.\n💬 {{feedback}}",
   dmManual:
     "📬 <b>Topshirig'ingiz ustozga yuborildi</b>\n📝 {{task}}\n\n👨‍🏫 Ustoz tekshirgach natija shu yerga keladi.",
+  dmAiDelayed:
+    "⏳ <b>Tekshiruv kechikadi</b>\n📝 {{task}}\n\n🤖 AI vaqtincha ishlamayapti. Topshirig'ingiz saqlandi — AI qaytgach avtomatik tekshiriladi. Qayta yuborish shart emas.",
+  aiLimitStudent:
+    "⏳ <b>Topshiriq qabul qilindi</b>\n📝 {{task}}\n\n🤖 Bugungi AI tekshiruv limiti tugadi. Topshirig'ingiz ustozga yuborildi — u tekshirib, natijani shu yerga yuboradi.",
+  dmErrors: "❌ <b>Xatolar:</b>\n{{list}}",
+  dmCorrectAnswer: "✅ <b>To'g'ri variant:</b> {{answer}}",
+  dmReason: "💡 <b>Sabab:</b> {{reason}}",
+  aiDownAdmin:
+    "⚠️ <b>AI vaqtincha ishlamayapti</b>\n\nO'quvchilar topshiriqlari saqlanmoqda va AI qaytgach avtomatik tekshiriladi. Bir xil signal kamida 30 daqiqada bir marta yuboriladi.",
+  aiDownStaff:
+    "⚠️ AI vaqtincha ishlamayapti. O'quvchilar topshiriqlari saqlanmoqda — AI qaytgach avtomatik tekshiriladi.",
   dmOptional:
     "📬 <b>Ixtiyoriy vazifa</b>\n📝 {{task}}\n\n✅ <b>Bajarildi!</b> +{{points}} ball\n💬 {{feedback}}",
   dmOptionalNot:

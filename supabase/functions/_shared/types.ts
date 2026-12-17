@@ -268,6 +268,12 @@ export interface SubmissionRow {
   attempts: number;
   /** `pending_ai` holatida keyingi urinish vaqti. */
   ai_retry_at: string | null;
+  /** Shu topshiriq uchun kunlik AI limiti hisoblanganmi. */
+  ai_limit_charged?: boolean;
+  /** Limit qaysi kunga (Asia/Tashkent) hisoblangan. */
+  ai_limit_day?: string | null;
+  /** Barcha haqiqiy AI urinishlari (provayder chaqiruvlari). */
+  ai_total_attempts?: number;
   final_score: number | null;
   reviewed_by: number | null;
   reviewed_at: string | null;

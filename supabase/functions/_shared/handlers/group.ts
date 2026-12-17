@@ -623,6 +623,7 @@ async function answerVoiceQuestion(
       mimeType: content.mimeType ?? "audio/ogg",
       base64: toBase64(bytes),
       settingsModel: ctx.settings.ai_model,
+      meta: { purpose: "transcribe", userId: ctx.user?.id ?? null },
     });
     question = transcript.text.trim();
   } catch (error) {
