@@ -33,3 +33,4 @@ legacy/**/*.pyc
 Thumbs.db
 .idea/
 .vscode/
+backup_*.sql

@@ -3,10 +3,12 @@ import { onMounted, ref } from "vue";
 import Icon from "../components/Icon.vue";
 import LoadingBlock from "../components/LoadingBlock.vue";
 import api from "../api.js";
-import { initials, num, toast } from "../ui.js";
+import { copyText, initials, num, toast } from "../ui.js";
 
 const teachers = ref([]);
 const loading = ref(true);
+const creating = ref(false);
+const invite = ref(null);
 
 onMounted(async () => {
   try {
@@ -17,6 +19,19 @@ onMounted(async () => {
     loading.value = false;
   }
 });
+
+async function createInvite() {
+  creating.value = true;
+  invite.value = null;
+  try {
+    invite.value = await api.createTeacherInvite();
+    toast("Taklif havolasi yaratildi");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    creating.value = false;
+  }
+}
 </script>
 
 <template>
@@ -61,7 +76,11 @@ onMounted(async () => {
           <div class="card-title">Ustoz taklif qilish</div>
           <div class="card-sub">Havola 2 kun amal qiladi va bir martalik</div>
         </div>
-        <div class="right"><button class="btn btn-primary btn-sm"><Icon name="plus" /> Havola yaratish</button></div>
+        <div class="right">
+          <button class="btn btn-primary btn-sm" :disabled="creating" @click="createInvite">
+            <Icon name="plus" /> {{ creating ? "Yaratilmoqda..." : "Havola yaratish" }}
+          </button>
+        </div>
       </div>
       <div class="card-body">
         <div class="note">
@@ -70,6 +89,18 @@ onMounted(async () => {
             Havolani ustozga yuboring. U botga kirsa, ustoz roli saqlanadi va faqat o'zi qo'shilgan
             guruhlarda vazifa bera oladi.
           </div>
+        </div>
+        <div v-if="invite">
+          <div class="note green">
+            <Icon name="check" />
+            <div>
+              Havola yaratildi ({{ invite.days }} kun, bir martalik):<br />
+              <a :href="invite.link" style="color:var(--green);word-break:break-all">{{ invite.link }}</a>
+            </div>
+          </div>
+          <button class="btn btn-sm" style="margin-top:8px" @click="copyText(invite.link)">
+            <Icon name="copy" :size="13" /> Havolani nusxalash
+          </button>
         </div>
       </div>
     </div>

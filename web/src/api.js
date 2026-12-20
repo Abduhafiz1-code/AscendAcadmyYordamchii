@@ -124,6 +124,7 @@ const api = {
   tasks: () => request("/tasks"),
   students: () => request("/students"),
   teachers: () => request("/teachers"),
+  createTeacherInvite: () => request("/teachers/invite", { method: "POST" }),
   settings: () => request("/settings"),
   saveSettings: (patch) => request("/settings", { method: "POST", body: patch }),
   templates: () => request("/templates"),

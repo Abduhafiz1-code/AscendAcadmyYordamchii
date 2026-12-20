@@ -1,5 +1,5 @@
 import { AiError, generateDailyTask } from "../ai.ts";
-import { aiConfig } from "../env.ts";
+import { aiConfig, env } from "../env.ts";
 import { getAiRuntime } from "../logic/aiSettings.ts";
 import {
   type AppContext,
@@ -250,6 +250,25 @@ async function createTeacherInvite(ctx: AppContext): Promise<void> {
     await reply(ctx, T.onlyAdmin);
     return;
   }
+  let username = (env("TELEGRAM_BOT_USERNAME") ?? "").replace(/^@+/, "").trim();
+  let lookupError = "";
+  if (!username) {
+    try {
+      const me = await ctx.tg.getMe();
+      username = (me.username ?? "").trim();
+    } catch (error) {
+      console.error("getMe xatosi", error);
+      lookupError = error instanceof Error ? ` (${error.message.slice(0, 120)})` : "";
+    }
+  }
+  if (!username) {
+    await reply(
+      ctx,
+      "⚠️ Taklif havolasi yasalmadi: bot username aniqlanmadi. " +
+        `TELEGRAM_BOT_USERNAME secret ini qo'shing yoki TELEGRAM_BOT_TOKEN ni tekshiring${lookupError}.`,
+    );
+    return;
+  }
   const code = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
   await ctx.db.createInvite({
     code,
@@ -257,13 +276,7 @@ async function createTeacherInvite(ctx: AppContext): Promise<void> {
     createdBy: ctx.user?.id ?? null,
     days: 2,
   });
-  let link = `/start t_${code}`;
-  try {
-    const me = await ctx.tg.getMe();
-    if (me.username) link = `https://t.me/${me.username}?start=t_${code}`;
-  } catch (error) {
-    console.error("getMe xatosi", error);
-  }
+  const link = `https://t.me/${username}?start=t_${code}`;
   await reply(ctx, fill(T.inviteCreated, { link }));
 }
 
